@@ -1,8 +1,9 @@
 #include <algorithm>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <ranges>
 #include <sstream>
-#include <stdexcept>
 #include <vector>
 
 #include "rkolib/core/problem.hpp"
@@ -11,31 +12,28 @@ using namespace rkolib::core;
 
 class KnapsackProblem : public IProblem {
 private:
-  int nItems, nObj;
-  double cap;
+  int nItems = 0;
+  int nObj = 1;
+  double cap = 0.0;
   std::vector<double> w;
   std::vector<std::vector<double>> objectives; // Matriz de valores
   std::vector<double> b;                       // Apenas para Mono
 
 public:
-  // Singleton Boilerplate
-  KnapsackProblem() : nItems(0), nObj(1), cap(0.0) {}
-
+  KnapsackProblem() = default;
   ~KnapsackProblem() override = default;
 
   void load(const std::string &name) override {
     std::ifstream file(name);
-    if (!file.is_open())
-      throw std::runtime_error("File not found: " + name);
+    if (!file.is_open()) {
+      throw ProblemIoException("File not found: " + name);
+    }
 
-    // 1. LEITURA SEGURA DO CABEÇALHO
     std::string line;
-    std::getline(file, line); // Lê a primeira linha inteira
+    std::getline(file, line);
     std::stringstream ss(line);
 
     ss >> nItems >> cap;
-
-    // Tenta ler o terceiro número. Se falhar, é 1.
     if (!(ss >> nObj)) {
       nObj = 1;
     }
@@ -45,59 +43,46 @@ public:
 
     w.resize(nItems);
 
-    // 2. LEITURA DO CORPO
     if (nObj > 1) {
-      // --- MODO MULTI ---
       objectives.assign(nObj, std::vector<double>(nItems));
-
       for (int i = 0; i < nItems; i++) {
-        // Formato esperado: PESO OBJ1 OBJ2 ...
         file >> w[i];
         for (int k = 0; k < nObj; k++) {
           file >> objectives[k][i];
         }
-
-        // Debug dos primeiros itens para garantir
         if (i < 3) {
           std::cout << "[DEBUG] Item " << i << ": W=" << w[i]
                     << " Val1=" << objectives[0][i] << std::endl;
         }
       }
     } else {
-      // --- MODO MONO ---
       b.resize(nItems);
       for (int i = 0; i < nItems; i++) {
-        // Formato esperado: VALOR PESO
         file >> b[i] >> w[i];
-
         if (i < 3) {
-          std::cout << "[DEBUG] Item " << i << ": Val=" << b[i] << " W=" << w[i]
-                    << std::endl;
+          std::cout << "[DEBUG] Item " << i << ": Val=" << b[i]
+                    << " W=" << w[i] << std::endl;
         }
       }
     }
   }
 
-
   void decode(TSol &s) const override {
-    // 1. Cria pares (RandomKey, IndiceOriginal) para ordenar
     std::vector<std::pair<double, int>> items(nItems);
     for (int i = 0; i < nItems; ++i) {
       items[i] = {s.rk[i], i};
     }
 
-    // 2. Ordena decrescente: Quem tem maior RK tem prioridade
-    std::sort(items.rbegin(), items.rend());
+    std::ranges::sort(items, std::greater{});
 
     double currentW = 0.0;
 
-    // Zera/Redimensiona os objetivos
-    if (s.objs.size() != (size_t)nObj)
+    if (s.objs.size() != static_cast<size_t>(nObj)) {
       s.objs.assign(nObj, 0.0);
-    else
-      std::fill(s.objs.begin(), s.objs.end(), 0.0);
+    } else {
+      std::ranges::fill(s.objs, 0.0);
+    }
 
-    // 3. Decodificador Guloso: Enche a mochila com prioridade
     auto addObjectives = [&](int idx) {
       if (nObj > 1) {
         for (int k = 0; k < nObj; k++) {
@@ -108,8 +93,8 @@ public:
       }
     };
 
-    for (const auto &item : items) {
-      int idx = item.second; // Índice real do item
+    for (const auto &[rk_val, idx] : items) {
+      (void)rk_val;
       if (currentW + w[idx] > cap) {
         continue;
       }
@@ -118,21 +103,13 @@ public:
       addObjectives(idx);
     }
 
-    // 4. Finalização
-    // Como usamos o método guloso, a solução é SEMPRE válida.
-    // Removemos qualquer lógica de penalidade (1e15).
-
     if (nObj == 1) {
-      // Para mono-objetivo (maximização), usamos negativo para minimizar
       s.ofv = -s.objs[0];
     }
-
-    // NOTA: Se nObj > 1, deixamos s.ofv como 0.0 aqui.
-    // O RkoSolver calculará o valor escalarizado (Tchebycheff) logo em seguida.
   }
 
-  int getDimension() const override { return nItems; }
-  int getNumObjectives() const override { return nObj; }
+  [[nodiscard]] int getDimension() const override { return nItems; }
+  [[nodiscard]] int getNumObjectives() const override { return nObj; }
 };
 
 REGISTER_RKO_PROBLEM(KnapsackProblem)

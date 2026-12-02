@@ -6,138 +6,178 @@
 
 namespace rkolib::mh {
 
-static bool MetropolisStep(rkolib::core::TSol &s, rkolib::core::TSol &sBest, double T,
-                           float betaMin, float betaMax, double &bestOFV,
-                           double &delta_q, rkolib::RkoSolver &solver,
-                           const rkolib::core::TRunData &runData, const char *method) {
+struct SaConfig {
+  double alpha_sa = 0.0;
+  float beta_min = 0.0f;
+  float beta_max = 0.0f;
+  int sa_max = 0;
+  double math_eps = 1e-9;
+  double tau_min_nm_sec = 0.0;
+  double tau_max_nm_sec = 0.0;
+  std::string_view method = "SA";
+};
+
+struct SaRunState {
+  double temperature = 0.0;
+  int iter_t = 0;
+  int improv = 0;
+  double delta_q = 0.0;
+  int st = 0;
+  int at = 0;
+  double epsilon = 0.0;
+  double lf = 0.0;
+  double df = 0.0;
+  float current_time = 0.0f;
+  double start_time_mh = 0.0;
+  double last_nm_time = 0.0;
+};
+
+[[nodiscard]] static bool
+MetropolisStep(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
+               const SaConfig &cfg, SaRunState &state, double &bestOFV,
+               rkolib::RkoSolver &solver,
+               const rkolib::core::TRunData &runData) {
   using namespace rkolib::core;
   TSol sViz = s;
-  ShakeSolution(sViz, betaMin, betaMax, solver.getProblemDimension());
+  ShakeSolution(sViz, cfg.beta_min, cfg.beta_max, solver.getProblemDimension());
   solver.decodeSolution(sViz);
 
   if (sViz.ofv < bestOFV) {
     bestOFV = sViz.ofv;
   }
 
-  double delta = sViz.ofv - s.ofv;
+  const double delta = sViz.ofv - s.ofv;
   bool improvedBest = false;
   if (delta < 0) {
     s = sViz;
     if (s.ofv < sBest.ofv) {
-      delta_q = std::max(delta_q, ComputeDelta(sBest.ofv, s.ofv));
+      state.delta_q = std::max(state.delta_q, ComputeDelta(sBest.ofv, s.ofv));
       sBest = s;
       improvedBest = true;
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] SA encontrou nova melhor solucao: ofv=" << sBest.ofv
-                  << " (Temp=" << T << ")" << std::endl;
+        std::cout << "[DEBUG][MH] SA encontrou nova melhor solucao: ofv="
+                  << sBest.ofv << " (Temp=" << state.temperature << ")"
+                  << std::endl;
       }
-      UpdatePoolSolutions(s, method, runData.debug, runData.poolUpdateMethod);
+      UpdatePoolSolutions(s, cfg.method, runData.debug,
+                          runData.poolUpdateMethod);
     }
   } else {
-    double x = randomico(0, 1);
-    if (x < std::exp(-delta / T)) {
+    const double x = randomico(0, 1);
+    if (x < std::exp(-delta / state.temperature)) {
       s = sViz;
     }
   }
   return improvedBest;
 }
 
-static bool RunMetropolisEpoch(rkolib::core::TSol &s, rkolib::core::TSol &sBest, double T,
-                               int SAmax, int &IterT, float betaMin, float betaMax,
-                               double &bestOFV, double &delta_q, float currentTime,
-                               rkolib::RkoSolver &solver,
-                               const rkolib::core::TRunData &runData, const char *method) {
+[[nodiscard]] static bool
+RunMetropolisEpoch(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
+                   const SaConfig &cfg, SaRunState &state, double &bestOFV,
+                   rkolib::RkoSolver &solver,
+                   const rkolib::core::TRunData &runData) {
   bool anyImprovement = false;
-  while (IterT < SAmax && currentTime < runData.MAXTIME * runData.restart) {
+  while (state.iter_t < cfg.sa_max &&
+         state.current_time < runData.MAXTIME * runData.restart) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] SA interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] SA interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return anyImprovement;
     }
 
-    IterT++;
-    if (MetropolisStep(s, sBest, T, betaMin, betaMax, bestOFV, delta_q, solver, runData, method)) {
+    state.iter_t++;
+    if (MetropolisStep(s, sBest, cfg, state, bestOFV, solver, runData)) {
       anyImprovement = true;
     }
   }
   return anyImprovement;
 }
 
-static bool RunTemperatureLoop(rkolib::core::TSol &s, rkolib::core::TSol &sBest, double &T,
-                               double alphaSA, float betaMin, float betaMax,
-                               int SAmax, int &IterT, int &improv, double &delta_q,
-                               int &st, int &at, std::vector<rkolib::core::TState> &S,
-                               double &epsilon, double lf, double df,
-                               float &currentTime, double start_timeMH,
-                               double &lastNM_time, double tauMinNM_sec, double tauMaxNM_sec,
-                               const double math_eps, rkolib::RkoSolver &solver,
-                               const rkolib::core::TRunData &runData, const char *method) {
+[[nodiscard]] static bool
+RunTemperatureLoop(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
+                   SaConfig &cfg, SaRunState &state,
+                   std::vector<rkolib::core::TState> &S,
+                   rkolib::RkoSolver &solver,
+                   const rkolib::core::TRunData &runData) {
   using namespace rkolib::core;
 
-  while (T > 0.00001 && currentTime < runData.MAXTIME * runData.restart) {
+  while (state.temperature > 0.00001 &&
+         state.current_time < runData.MAXTIME * runData.restart) {
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, (int)(runData.MAXTIME * runData.restart),
-                     currentTime, static_cast<float>(delta_q), 0.1);
-      delta_q = 0.0;
-      at = ChooseAction(S, st, epsilon);
+      SetQLParameter(state.epsilon, state.lf, state.df,
+                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     state.current_time, static_cast<float>(state.delta_q),
+                     0.1);
+      state.delta_q = 0.0;
+      state.at = ChooseAction(S, state.st, state.epsilon);
 
-      if (at >= 0 && at < (int)S[st].Ai.size()) {
-        int iCurr = S[st].Ai[at];
-        SAmax = (int)S[iCurr].par[0];
-        alphaSA = S[iCurr].par[1];
-        betaMin = S[iCurr].par[2];
-        betaMax = S[iCurr].par[3];
+      if (state.at >= 0 &&
+          state.at < static_cast<int>(S[state.st].Ai.size())) {
+        const int iCurr = S[state.st].Ai[state.at];
+        cfg.sa_max = static_cast<int>(S[iCurr].par[0]);
+        cfg.alpha_sa = S[iCurr].par[1];
+        cfg.beta_min = static_cast<float>(S[iCurr].par[2]);
+        cfg.beta_max = static_cast<float>(S[iCurr].par[3]);
       }
     }
 
     double bestOFV = INFINITY;
-    improv = 0;
+    state.improv = 0;
 
-    if (RunMetropolisEpoch(s, sBest, T, SAmax, IterT, betaMin, betaMax,
-                           bestOFV, delta_q, currentTime, solver, runData, method)) {
-      improv = 1;
+    if (RunMetropolisEpoch(s, sBest, cfg, state, bestOFV, solver, runData)) {
+      state.improv = 1;
     }
 
     if (SOLVER_SHOULD_STOP) {
       return false;
     }
 
-    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    state.current_time =
+        static_cast<float>(get_time_in_seconds() - state.start_time_mh);
+    const double deltaT_NM = state.current_time - state.last_nm_time;
+    if ((state.improv && deltaT_NM >= cfg.tau_min_nm_sec) ||
+        (deltaT_NM >= cfg.tau_max_nm_sec)) {
       NelderMeadSearch(s, solver);
-      currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-      lastNM_time = currentTime;
+      state.current_time =
+          static_cast<float>(get_time_in_seconds() - state.start_time_mh);
+      state.last_nm_time = state.current_time;
 
       if (s.ofv < sBest.ofv) {
-        delta_q = std::max(delta_q, ComputeDelta(sBest.ofv, s.ofv));
+        state.delta_q =
+            std::max(state.delta_q, ComputeDelta(sBest.ofv, s.ofv));
         sBest = s;
-        improv = 1;
+        state.improv = 1;
 
         if (runData.debug > 0) {
-          std::cout << "[DEBUG][MH] SA (LS) encontrou nova melhor solucao: ofv=" << sBest.ofv << std::endl;
+          std::cout << "[DEBUG][MH] SA (LS) encontrou nova melhor solucao: ofv="
+                    << sBest.ofv << std::endl;
         }
 
-        UpdatePoolSolutions(sBest, method, runData.debug, runData.poolUpdateMethod);
+        UpdatePoolSolutions(sBest, cfg.method, runData.debug,
+                            runData.poolUpdateMethod);
       }
     }
 
     if (runData.control == 1 && !S.empty()) {
       double R = 0.0;
-      if (improv) {
+      if (state.improv) {
         R = 1;
-        improv = 0;
+        state.improv = 0;
       } else {
-        R = (std::abs(bestOFV) > math_eps) ? (sBest.ofv - bestOFV) / (std::abs(bestOFV) + math_eps) : 0;
+        R = (std::abs(bestOFV) > cfg.math_eps)
+                ? (sBest.ofv - bestOFV) / (std::abs(bestOFV) + cfg.math_eps)
+                : 0;
       }
 
-      UpdateQValue(S, st, at, R, lf, df);
+      UpdateQValue(S, state.st, state.at, R, state.lf, state.df);
     }
 
-    T = T * alphaSA;
-    IterT = 0;
-    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
+    state.temperature *= cfg.alpha_sa;
+    state.iter_t = 0;
+    state.current_time =
+        static_cast<float>(get_time_in_seconds() - state.start_time_mh);
   }
   return true;
 }
@@ -150,7 +190,6 @@ void SA(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   TSol sBest; // best solution of SA
 
   double T0 = 0;         // initial temperature
-  double T = 0;          // current temperature
   double alphaSA = 0;    // cool rate
   int SAmax = 0;         // number of iterations in a temperature T
   int IterT = 0;         // iteracao corrente
@@ -224,25 +263,43 @@ void SA(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   // ---------------------------------------------------------------------
   // Main Loop
   // ---------------------------------------------------------------------
-  double lastNM_time = 0.0;
-  const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
-  const double tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
+  SaConfig cfg{
+      .alpha_sa = alphaSA,
+      .beta_min = betaMin,
+      .beta_max = betaMax,
+      .sa_max = SAmax,
+      .math_eps = math_eps,
+      .tau_min_nm_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME,
+      .tau_max_nm_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME,
+      .method = method,
+  };
+  SaRunState state{
+      .temperature = T0,
+      .iter_t = IterT,
+      .improv = improv,
+      .delta_q = delta_q,
+      .st = st,
+      .at = at,
+      .epsilon = epsilon,
+      .lf = lf,
+      .df = df,
+      .current_time = currentTime,
+      .start_time_mh = start_timeMH,
+      .last_nm_time = 0.0,
+  };
 
-  while (currentTime < runData.MAXTIME * runData.restart) {
-    IterT = 0;
-    T = (!reanneling) ? T0 : (T0 * 0.5);
+  while (state.current_time < runData.MAXTIME * runData.restart) {
+    state.iter_t = 0;
+    state.temperature = (!reanneling) ? T0 : (T0 * 0.5);
 
-    if (!RunTemperatureLoop(s, sBest, T, alphaSA, betaMin, betaMax, SAmax,
-                            IterT, improv, delta_q, st, at, S, epsilon, lf,
-                            df, currentTime, start_timeMH, lastNM_time,
-                            tauMinNM_sec, tauMaxNM_sec, math_eps, solver,
-                            runData, method)) {
+    if (!RunTemperatureLoop(s, sBest, cfg, state, S, solver, runData)) {
       break;
     }
 
     reanneling = 1;
   }
 
+  st = state.st;
   if (runData.control == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }

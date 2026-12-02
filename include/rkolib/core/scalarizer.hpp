@@ -1,5 +1,13 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <ranges>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #include "rkolib/core/data.hpp"
 
 namespace rkolib::core {
@@ -8,10 +16,11 @@ namespace rkolib::core {
 class IScalarizer {
 public:
   virtual ~IScalarizer() = default;
-  virtual double scalarize(const TSol &s, const std::vector<double> &lambda,
-                           const std::vector<double> &idealPoint,
-                           const std::vector<double> &nadirPoint) = 0;
-  virtual std::string getName() const = 0;
+  [[nodiscard]] virtual double scalarize(const TSol &s,
+                                         const std::vector<double> &lambda,
+                                         const std::vector<double> &idealPoint,
+                                         const std::vector<double> &nadirPoint) = 0;
+  [[nodiscard]] virtual std::string getName() const = 0;
 };
 
 // Strategy 1: Tchebycheff (Minimize the distance to the ideal)
@@ -138,7 +147,7 @@ public:
             }
         }
 
-        // Mean * (1 + Gini) = mean + sum_diffs / (2 * n^2)
+        // Sen welfare aggregation combining mean regret with the Gini dispersion term
         double gini_term = sum_diffs / (2.0 * static_cast<double>(n * n));
         return mean + gini_term;
     }
@@ -202,7 +211,7 @@ public:
     }
 
     // Ordena do PIOR desvio (maior valor) para o MELHOR desvio (menor valor)
-    std::sort(regret_objs.begin(), regret_objs.end(), std::greater<double>());
+    std::ranges::sort(regret_objs, std::greater{});
 
     // Escalarização hierárquica OWA + termo de regularização de Pareto
     double lex_score = regret_objs[0];

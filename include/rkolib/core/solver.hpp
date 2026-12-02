@@ -5,61 +5,95 @@
 
 #pragma once
 
+#include <functional>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
 #include "rkolib/core/data.hpp"
 #include "rkolib/core/method.hpp"
-#include "rkolib/core/problem.hpp" // Certifique-se que o nome é iproblem.hpp
+#include "rkolib/core/problem.hpp"
 #include "rkolib/core/scalarizer.hpp"
 
 namespace rkolib {
+
+/// @brief Immutable/initialization configuration for RkoSolver.
+struct SolverConfig {
+  std::string instance_path;
+  std::string config_path = "config/yaml/config.yaml";
+  std::string problem_lib_path;
+  core::TRunData run_data{};
+  std::vector<double> default_weights;
+  std::vector<double> user_ideal_point;
+  std::vector<double> user_nadir_point;
+  bool fixed_ideal_point = false;
+  bool fixed_nadir_point = false;
+};
+
+/// @brief Mutable runtime state and accumulated statistics for RkoSolver.
+struct SolverState {
+  core::TSol best_solution_global;
+  double best_objective = std::numeric_limits<double>::infinity();
+  double average_objective = 0.0;
+  double best_time = 0.0;
+  double total_time = 0.0;
+  std::vector<double> objective_values;
+  std::vector<core::ConvergencePoint> convergence_history;
+  std::vector<double> ideal_point;
+  std::vector<double> nadir_point;
+  std::vector<double> cand_ideal_point;
+  bool bounds_initialized = false;
+};
 
 /**
  * @brief Main solver class - orchestrates optimization process
  */
 class RkoSolver {
 public:
-  // -------------------------------------------------------------------------
-  // CONSTRUCTOR & DESTRUCTOR
-  // -------------------------------------------------------------------------
   RkoSolver();
   ~RkoSolver();
 
-  // -------------------------------------------------------------------------
-  // PUBLIC INTERFACE
-  // -------------------------------------------------------------------------
   void parseArguments(int argc, char *argv[]);
   void loadConfiguration(const std::string &configFile = "");
   void run();
 
-  // -------------------------------------------------------------------------
-  // ACCESSORS
-  // -------------------------------------------------------------------------
-  core::TSol getBestSolution() const {
+  [[nodiscard]] core::TSol getBestSolution() const {
     core::TSol copy;
-    
-    // A trava DEVE ter o mesmo nome do UpdatePoolSolutions
-    #pragma omp critical(pool_lock)
+
+#pragma omp critical(pool_lock)
     {
-        // Pega do Pool se existir, senão usa o bestGlobal de fallback
-        if (!SOLVER_POOL.empty()) {
-            copy = SOLVER_POOL[0]; 
-        } else {
-            copy = bestSolutionGlobal_;
-        }
+      if (!SOLVER_POOL.empty()) {
+        copy = SOLVER_POOL[0];
+      } else {
+        copy = state_.best_solution_global;
+      }
     }
     return copy;
   }
-  const core::TRunData &getRunData() const { return runData_; }
-  double getBestObjective() const { return bestObjective_; }
-  double getAverageObjective() const { return averageObjective_; }
+
+  [[nodiscard]] const core::TRunData &getRunData() const {
+    return config_.run_data;
+  }
+  [[nodiscard]] double getBestObjective() const {
+    return state_.best_objective;
+  }
+  [[nodiscard]] double getAverageObjective() const {
+    return state_.average_objective;
+  }
 
   void decodeSolution(core::TSol &sol, const std::vector<double> &lambda = {});
 
-  int getProblemDimension() const;
-  int getNumObjectives() const;
-  const std::vector<double> &getIdealPoint() const { return idealPoint_; }
-  const std::vector<double> &getNadirPoint() const { return nadirPoint_; }
+  [[nodiscard]] int getProblemDimension() const;
+  [[nodiscard]] int getNumObjectives() const;
+  [[nodiscard]] const std::vector<double> &getIdealPoint() const {
+    return state_.ideal_point;
+  }
+  [[nodiscard]] const std::vector<double> &getNadirPoint() const {
+    return state_.nadir_point;
+  }
 
-  // Helper para inicializar antes do loop paralelo
   void initReferencePoints(int nObj);
 
 private:
@@ -68,7 +102,6 @@ private:
     std::function<void(const core::TRunData &, RkoSolver &)> function;
   };
 
-  // Private Initialization & Execution Helpers
   void initializeRegistry();
   void validateConfiguration();
   void loadProblemData();
@@ -82,62 +115,22 @@ private:
   void computeFinalStatistics();
   void displayResults();
   void cleanup();
+  void syncReferencePointsAndPool(core::TSol *bestRunSol = nullptr);
 
-  // Helper Accessors
-  std::string getActiveName(int index) const;
-  std::function<void(const core::TRunData &, RkoSolver &)>
+  [[nodiscard]] std::string getActiveName(int index) const;
+  [[nodiscard]] std::function<void(const core::TRunData &, RkoSolver &)>
   getActiveFunction(int index) const;
 
-  // -------------------------------------------------------------------------
-  // MEMBER VARIABLES
-  // -------------------------------------------------------------------------
-  std::string instancePath_;
-  std::string configPath_;
-  core::TRunData runData_;
-
-  // Instance of the problem loaded dynamically
-  std::shared_ptr<core::IProblem> problemInstance_;
-
-  // Path to the problem library (.so / .dll)
-  std::string problemLibPath_;
-
-  // Handle of the library loaded in the OS (dlopen/LoadLibrary)
-  void *libHandle_;
-
-  std::vector<AlgorithmEntry> algorithmRegistry_;
-  std::vector<int> activateMethods_;
-  int numActiveMethods_;
-
-  core::TSol bestSolutionGlobal_;
-  double bestObjective_;
-  double averageObjective_;
-  double bestTime_;
-  double totalTime_;
-  std::vector<double> objectiveValues_;
-
-  // Scalarization strategy (Tchebycheff, WeightedSum, etc)
-  std::unique_ptr<core::IScalarizer> scalarizer_;
-
-  // Thread synchronization for multiobjective
+  SolverConfig config_;
+  SolverState state_;
+  std::shared_ptr<core::IProblem> problem_instance_;
+  void *lib_handle_ = nullptr;
+  std::vector<AlgorithmEntry> algorithm_registry_;
+  std::vector<int> activate_methods_;
+  int num_active_methods_ = 0;
+  std::unique_ptr<core::IScalarizer> scalarizer_ =
+      std::make_unique<core::NormalizedWeightedTchebycheff>();
   std::mutex mtx_;
-
-  // Global reference points for multiobjective
-  std::vector<double> idealPoint_;
-  std::vector<double> nadirPoint_; // Added for normalization
-  std::vector<double> userIdealPoint_;
-  std::vector<double> userNadirPoint_;
-  bool fixedIdealPoint_ = false;
-  std::vector<double> defaultWeights_;
-
-  // Convergence points
-  std::vector<core::ConvergencePoint> convergenceHistory_;
-
-  bool fixedNadirPoint_ = false;
-  bool boundsInitialized_ = false;
-  std::vector<double> candIdealPoint_; // Acumula os melhores valores sem causar drift imediato
-
-  // Método auxiliar para sincronizar régua e re-escalarizar Pool + Incumbente
-  void syncReferencePointsAndPool(core::TSol *bestRunSol = nullptr);
 };
 
 } // namespace rkolib

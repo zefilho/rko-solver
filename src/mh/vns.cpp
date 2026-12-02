@@ -7,29 +7,39 @@
 
 namespace rkolib::mh {
 
-static void AcceptNeighborhoodSolution(core::TSol &s, core::TSol &sBest, const core::TSol &sBestLine,
-                                        int &k, int Iter, int &IterMelhora, int &improv,
-                                        double &delta, const char *method,
-                                        const rkolib::core::TRunData &runData) {
+struct VnsStepState {
+  int k = 1;
+  int iter = 0;
+  int iter_melhora = 0;
+  int iter_improv = 0;
+  double delta = 0.0;
+  std::string_view method = "VNS";
+};
+
+static void AcceptNeighborhoodSolution(core::TSol &s, core::TSol &sBest,
+                                       const core::TSol &sBestLine,
+                                       VnsStepState &step,
+                                       const rkolib::core::TRunData &runData) {
   if (sBestLine.ofv >= s.ofv) {
-    k++;
+    step.k++;
     return;
   }
 
   s = sBestLine;
   if (s.ofv < sBest.ofv) {
-    delta = std::max(delta, core::ComputeDelta(sBest.ofv, s.ofv));
+    step.delta = std::max(step.delta, core::ComputeDelta(sBest.ofv, s.ofv));
     sBest = s;
-    k = 1;
-    IterMelhora = Iter;
-    improv = 1;
+    step.k = 1;
+    step.iter_melhora = step.iter;
+    step.iter_improv = 1;
 
     if (runData.debug > 0) {
-      std::cout << "[DEBUG][MH] VNS encontrou nova melhor solucao na iteracao " 
-                << Iter << ": ofv=" << sBest.ofv << std::endl;
+      std::cout << "[DEBUG][MH] VNS encontrou nova melhor solucao na iteracao "
+                << step.iter << ": ofv=" << sBest.ofv << std::endl;
     }
 
-    UpdatePoolSolutions(sBestLine, method, (int)runData.debug, runData.poolUpdateMethod);
+    UpdatePoolSolutions(sBestLine, step.method, static_cast<int>(runData.debug),
+                        runData.poolUpdateMethod);
   }
 }
 
@@ -152,60 +162,73 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
     }
 
     // VNS Loop: current neighborhood
-    int k = 1;
+    VnsStepState step{
+        .k = 1,
+        .iter = Iter,
+        .iter_melhora = IterMelhora,
+        .iter_improv = 0,
+        .delta = delta,
+        .method = method,
+    };
     int cycleImprov = 0;
     bool stopped = false;
-    while (k <= kMax && currentTime < runData.MAXTIME * runData.restart) {
+    while (step.k <= kMax && currentTime < runData.MAXTIME * runData.restart) {
       if (SOLVER_SHOULD_STOP) {
         stopped = true;
         break;
       }
 
-      Iter++;
-      int iterImprov = 0;
+      step.iter++;
+      step.iter_improv = 0;
 
       // s' <- perturb the best solution in the neighborhood k
-      beta = randomico(k * betaMin, (k + 1) * betaMin);
+      beta = randomico(step.k * betaMin, (step.k + 1) * betaMin);
       sLine = s;
       ShakeSolution(sLine, beta, beta, solver.getProblemDimension());
       solver.decodeSolution(sLine);
 
       // s*' <- local search (s')
       sBestLine = sLine;
-      RVND(sBestLine, solver, (int)runData.strategy, RKorder);
+      RVND(sBestLine, solver, static_cast<int>(runData.strategy), RKorder);
 
       // s <- acceptance criterion (s,s*', historico)
-      AcceptNeighborhoodSolution(s, sBest, sBestLine, k, Iter, IterMelhora, iterImprov, delta, method, runData);
+      AcceptNeighborhoodSolution(s, sBest, sBestLine, step, runData);
 
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-      double deltaT_NM = currentTime - lastNM_time;
-      if ((iterImprov && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+      const double deltaT_NM = currentTime - lastNM_time;
+      if ((step.iter_improv && deltaT_NM >= tauMinNM_sec) ||
+          (deltaT_NM >= tauMaxNM_sec)) {
         NelderMeadSearch(s, solver);
         currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
         lastNM_time = currentTime;
 
         if (s.ofv < sBest.ofv) {
-          delta = std::max(delta, ComputeDelta(sBest.ofv, s.ofv));
+          step.delta = std::max(step.delta, ComputeDelta(sBest.ofv, s.ofv));
           sBest = s;
-          IterMelhora = Iter;
-          iterImprov = 1;
+          step.iter_melhora = step.iter;
+          step.iter_improv = 1;
 
           if (runData.debug > 0) {
-            std::cout << "[DEBUG][MH] VNS (LS) encontrou nova melhor solucao na iteracao "
-                      << Iter << ": ofv=" << sBest.ofv << std::endl;
+            std::cout
+                << "[DEBUG][MH] VNS (LS) encontrou nova melhor solucao na iteracao "
+                << step.iter << ": ofv=" << sBest.ofv << std::endl;
           }
 
-          UpdatePoolSolutions(sBest, method, (int)runData.debug, runData.poolUpdateMethod);
+          UpdatePoolSolutions(sBest, method, static_cast<int>(runData.debug),
+                              runData.poolUpdateMethod);
         }
       }
 
-      if (iterImprov) {
+      if (step.iter_improv) {
         cycleImprov = 1;
       }
 
       end_timeMH = get_time_in_seconds();
-      currentTime = (float)(end_timeMH - start_timeMH);
+      currentTime = static_cast<float>(end_timeMH - start_timeMH);
     }
+    Iter = step.iter;
+    IterMelhora = step.iter_melhora;
+    delta = step.delta;
     if (stopped) {
       break;
     }

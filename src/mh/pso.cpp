@@ -33,85 +33,107 @@ static void UpdateParticleVelocityAndPosition(TSol &x, const TSol &pBest,
   }
 }
 
+struct PsoParams {
+  int p_size = 0;
+  float c1 = 0.0f;
+  float c2 = 0.0f;
+  float w = 0.0f;
+};
+
+struct PsoSwarm {
+  std::vector<TSol> x;
+  std::vector<TSol> p_best;
+  std::vector<std::vector<float>> v;
+  TSol g_best;
+  double best_of_current = INFINITY;
+  int best_generation = 0;
+  int num_generations = 0;
+  double delta = 0.0;
+};
+
 // -------------------------------------------------------------------------
 // Helper Function: UpdateParticleSize
 // Description: Internal logic to resize population based on Q-Learning
 // -------------------------------------------------------------------------
-static void UpdateParticleSize(std::vector<TSol> &X, std::vector<TSol> &Pbest,
-                               std::vector<std::vector<float>> &V,
-                               const TSol &Gbest, int Psize, float c1, float c2,
-                               float w, RkoSolver &solver) {
-  int oldPsize = (int)X.size();
-  if (oldPsize == Psize) {
+static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
+                               RkoSolver &solver) {
+  const int oldPsize = static_cast<int>(swarm.x.size());
+  if (oldPsize == params.p_size) {
     return;
   }
 
-  if (oldPsize > Psize) {
-    X.resize(Psize);
-    Pbest.resize(Psize);
-    V.resize(Psize);
+  if (oldPsize > params.p_size) {
+    swarm.x.resize(params.p_size);
+    swarm.p_best.resize(params.p_size);
+    swarm.v.resize(params.p_size);
     return;
   }
 
-  X.resize(Psize);
-  Pbest.resize(Psize);
-  V.resize(Psize, std::vector<float>(solver.getProblemDimension()));
+  const int dim = solver.getProblemDimension();
+  swarm.x.resize(params.p_size);
+  swarm.p_best.resize(params.p_size);
+  swarm.v.resize(params.p_size, std::vector<float>(dim));
 
-  int dim = solver.getProblemDimension();
-  for (int i = oldPsize; i < Psize; i++) {
-    CreateInitialSolutions(X[i], dim);
-    Pbest[i] = X[i];
+  for (int i = oldPsize; i < params.p_size; i++) {
+    CreateInitialSolutions(swarm.x[i], dim);
+    swarm.p_best[i] = swarm.x[i];
 
     for (int j = 0; j < dim; j++) {
-      V[i][j] = (float)randomico(0, 1);
+      swarm.v[i][j] = static_cast<float>(randomico(0, 1));
     }
 
-    UpdateParticleVelocityAndPosition(X[i], Pbest[i], Gbest, V[i], c1, c2, w, dim);
-    solver.decodeSolution(X[i]);
-    Pbest[i] = X[i];
+    UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
+                                      swarm.v[i], params.c1, params.c2,
+                                      params.w, dim);
+    solver.decodeSolution(swarm.x[i]);
+    swarm.p_best[i] = swarm.x[i];
   }
 }
 
 // -------------------------------------------------------------------------
 // Helper Function: EvolveParticles
 // -------------------------------------------------------------------------
-static bool EvolveParticles(std::vector<TSol> &X, std::vector<TSol> &Pbest,
-                            std::vector<std::vector<float>> &V, TSol &Gbest,
-                            double &bestOFcurrent, int &bestGeneration,
-                            int numGenerations, double &delta, float c1, float c2,
-                            float w, RkoSolver &solver, const TRunData &runData) {
-  int currentPsize = (int)X.size();
+[[nodiscard]] static bool EvolveParticles(PsoSwarm &swarm,
+                                          const PsoParams &params,
+                                          RkoSolver &solver,
+                                          const TRunData &runData) {
+  const int currentPsize = static_cast<int>(swarm.x.size());
   bool improved = false;
-  int dim = solver.getProblemDimension();
+  const int dim = solver.getProblemDimension();
 
   for (int i = 0; i < currentPsize; i++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] PSO interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] PSO interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return improved;
     }
 
-    UpdateParticleVelocityAndPosition(X[i], Pbest[i], Gbest, V[i], c1, c2, w, dim);
-    solver.decodeSolution(X[i]);
+    UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
+                                      swarm.v[i], params.c1, params.c2,
+                                      params.w, dim);
+    solver.decodeSolution(swarm.x[i]);
 
-    if (X[i].ofv < bestOFcurrent) {
-      bestOFcurrent = X[i].ofv;
+    if (swarm.x[i].ofv < swarm.best_of_current) {
+      swarm.best_of_current = swarm.x[i].ofv;
     }
 
-    if (X[i].ofv < Pbest[i].ofv) {
-      Pbest[i] = X[i];
+    if (swarm.x[i].ofv < swarm.p_best[i].ofv) {
+      swarm.p_best[i] = swarm.x[i];
     }
 
-    if (X[i].ofv < Gbest.ofv) {
-      delta = std::max(delta, ComputeDelta(Gbest.ofv, X[i].ofv));
-      Gbest = X[i];
-      bestGeneration = numGenerations;
+    if (swarm.x[i].ofv < swarm.g_best.ofv) {
+      swarm.delta =
+          std::max(swarm.delta, ComputeDelta(swarm.g_best.ofv, swarm.x[i].ofv));
+      swarm.g_best = swarm.x[i];
+      swarm.best_generation = swarm.num_generations;
       improved = true;
 
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] PSO encontrou novo Gbest na geracao " 
-                  << numGenerations << ": ofv=" << Gbest.ofv << std::endl;
+        std::cout << "[DEBUG][MH] PSO encontrou novo Gbest na geracao "
+                  << swarm.num_generations << ": ofv=" << swarm.g_best.ofv
+                  << std::endl;
       }
     }
   }
@@ -226,40 +248,53 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
   const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
   const double tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
 
+  PsoSwarm swarm{
+      .x = std::move(X),
+      .p_best = std::move(Pbest),
+      .v = std::move(V),
+      .g_best = Gbest,
+      .best_of_current = INFINITY,
+      .best_generation = bestGeneration,
+      .num_generations = numGenerations,
+      .delta = delta,
+  };
+  PsoParams params{.p_size = Psize, .c1 = c1, .c2 = c2, .w = w};
+
   // run the evolutionary process until stop criterion
   while (currentTime < runData.MAXTIME * runData.restart) {
-    numGenerations++;
+    swarm.num_generations++;
     improv = 0;
 
     // -----------------------------------------------------------------
     // Q-Learning Update Phase (Pre-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, (int)(runData.MAXTIME * runData.restart),
-                     currentTime, static_cast<float>(delta), 0.1);
-      delta = 0.0;
+      SetQLParameter(epsilon, lf, df,
+                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     currentTime, static_cast<float>(swarm.delta), 0.1);
+      swarm.delta = 0.0;
       at = ChooseAction(S, st, epsilon);
 
-      if (at >= 0 && at < (int)S[st].Ai.size()) {
+      if (at >= 0 && at < static_cast<int>(S[st].Ai.size())) {
         iCurr = S[st].Ai[at];
-        Psize = (int)S[iCurr].par[0];
-        c1 = (float)S[iCurr].par[1];
-        c2 = (float)S[iCurr].par[2];
-        w = (float)S[iCurr].par[3];
+        params.p_size = static_cast<int>(S[iCurr].par[0]);
+        params.c1 = static_cast<float>(S[iCurr].par[1]);
+        params.c2 = static_cast<float>(S[iCurr].par[2]);
+        params.w = static_cast<float>(S[iCurr].par[3]);
 
-        UpdateParticleSize(X, Pbest, V, Gbest, Psize, c1, c2, w, solver);
+        UpdateParticleSize(swarm, params, solver);
       }
     }
 
     // -----------------------------------------------------------------
     // PSO Evolution Phase
     // -----------------------------------------------------------------
-    bestOFcurrent = INFINITY;
+    swarm.best_of_current = INFINITY;
 
-    if (EvolveParticles(X, Pbest, V, Gbest, bestOFcurrent, bestGeneration,
-                        numGenerations, delta, c1, c2, w, solver, runData)) {
+    if (EvolveParticles(swarm, params, solver, runData)) {
       improv = 1;
-      UpdatePoolSolutions(Gbest, method, runData.debug, runData.poolUpdateMethod);
+      UpdatePoolSolutions(swarm.g_best, method, runData.debug,
+                          runData.poolUpdateMethod);
     }
 
     if (SOLVER_SHOULD_STOP) {
@@ -267,29 +302,32 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     }
 
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
+    const double deltaT_NM = currentTime - lastNM_time;
     if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
-      TSol sNM = Gbest;
+      TSol sNM = swarm.g_best;
       NelderMeadSearch(sNM, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
       lastNM_time = currentTime;
 
-      if (sNM.ofv < Gbest.ofv) {
-        delta = std::max(delta, ComputeDelta(Gbest.ofv, sNM.ofv));
-        Gbest = sNM;
-        if (!Pbest.empty()) {
-          int chosen = irandomico(0, static_cast<int>(Pbest.size()) - 1);
-          Pbest[chosen] = Gbest;
+      if (sNM.ofv < swarm.g_best.ofv) {
+        swarm.delta =
+            std::max(swarm.delta, ComputeDelta(swarm.g_best.ofv, sNM.ofv));
+        swarm.g_best = sNM;
+        if (!swarm.p_best.empty()) {
+          const int chosen =
+              irandomico(0, static_cast<int>(swarm.p_best.size()) - 1);
+          swarm.p_best[chosen] = swarm.g_best;
         }
-        bestGeneration = numGenerations;
+        swarm.best_generation = swarm.num_generations;
         improv = 1;
 
         if (runData.debug > 0) {
           std::cout << "[DEBUG][MH] PSO (LS) encontrou novo Gbest: ofv="
-                    << Gbest.ofv << std::endl;
+                    << swarm.g_best.ofv << std::endl;
         }
 
-        UpdatePoolSolutions(Gbest, method, runData.debug, runData.poolUpdateMethod);
+        UpdatePoolSolutions(swarm.g_best, method, runData.debug,
+                            runData.poolUpdateMethod);
       }
     }
 
@@ -301,27 +339,27 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
         R = 1;
         improv = 0;
       } else {
-        R = (std::abs(bestOFcurrent) > 1e-9) ? (Gbest.ofv - bestOFcurrent) / (std::abs(bestOFcurrent) + 1e-9) : 0;
+        R = (std::abs(swarm.best_of_current) > 1e-9)
+                ? (swarm.g_best.ofv - swarm.best_of_current) /
+                      (std::abs(swarm.best_of_current) + 1e-9)
+                : 0;
       }
 
       UpdateQValue(S, st, at, R, lf, df);
     }
 
     end_timeMH = get_time_in_seconds();
-    currentTime = (float)(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(end_timeMH - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 
-  X.clear();
-  V.clear();
-  Pbest.clear();
-
   if (runData.debug > 0) {
-    std::cout << "[DEBUG][MH] PSO finalizado. Geraçoes=" << numGenerations
-              << ", Melhor OFV=" << Gbest.ofv << std::endl;
+    std::cout << "[DEBUG][MH] PSO finalizado. Geraçoes="
+              << swarm.num_generations << ", Melhor OFV=" << swarm.g_best.ofv
+              << std::endl;
   }
 }
 

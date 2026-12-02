@@ -255,25 +255,44 @@ static void IC(int p, double pe, const std::vector<TSol> &Pop,
   PromisingLP(p, pe, label, promising);
 }
 
+struct BrkgaCsParams {
+  int pop_size = 1597;
+  double pe = 0.20;
+  double pm = 0.03;
+  double rhoe = 0.70;
+};
+
+struct BrkgaCsSearchState {
+  TSol best_ind;
+  int best_generation = 0;
+  int num_generations = 0;
+  int no_improv_brkga = 0;
+  double delta = 0.0;
+  std::string_view method = "BRKGA-CS";
+};
+
 // -------------------------------------------------------------------------
 // Helper: CrossoverMating
 // -------------------------------------------------------------------------
-static bool CrossoverMating(int p, double pe, double pm, double rhoe,
-                            std::vector<TSol> &PopInter,
-                            const std::vector<TSol> &Pop, double &bestOFV,
-                            RkoSolver &solver, const TRunData &runData) {
-  int eliteCount = (int)(p * pe);
-  int dim = solver.getProblemDimension();
+[[nodiscard]] static bool CrossoverMating(const BrkgaCsParams &params,
+                                          std::vector<TSol> &PopInter,
+                                          const std::vector<TSol> &Pop,
+                                          double &bestOFV, RkoSolver &solver,
+                                          const TRunData &runData) {
+  const int eliteCount = static_cast<int>(params.pop_size * params.pe);
+  const int dim = solver.getProblemDimension();
 
-  for (int i = eliteCount; i < p; i++) {
+  for (int i = eliteCount; i < params.pop_size; i++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] BRKGA-CS interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] BRKGA-CS interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return false;
     }
 
-    PopInter[i] = ParametricUniformCrossover(eliteCount, p, pm, rhoe, Pop, dim);
+    PopInter[i] = ParametricUniformCrossover(
+        eliteCount, params.pop_size, params.pm, params.rhoe, Pop, dim);
     solver.decodeSolution(PopInter[i]);
 
     if (PopInter[i].ofv < bestOFV) {
@@ -286,33 +305,30 @@ static bool CrossoverMating(int p, double pe, double pm, double rhoe,
 // -------------------------------------------------------------------------
 // Helper: ApplyCommunityLocalSearch
 // -------------------------------------------------------------------------
-static bool ApplyCommunityLocalSearch(std::vector<TSol> &Pop, TSol &bestInd,
-                                      int p, double pe, double rhoe,
-                                      int &bestGeneration, int numGenerations,
-                                      int &noImprovBRKGA, double &delta,
-                                      std::vector<int> &RKorder,
-                                      RkoSolver &solver,
-                                      const TRunData &runData,
-                                      const char *method) {
-  noImprovBRKGA = 0;
-  int limitElite = (int)(p * pe);
+[[nodiscard]] static bool
+ApplyCommunityLocalSearch(std::vector<TSol> &Pop, const BrkgaCsParams &params,
+                          BrkgaCsSearchState &state, std::vector<int> &RKorder,
+                          RkoSolver &solver, const TRunData &runData) {
+  state.no_improv_brkga = 0;
+  const int limitElite = static_cast<int>(params.pop_size * params.pe);
   std::vector<int> promising(limitElite, 0);
 
-  IC(p, pe, Pop, promising, solver.getProblemDimension());
+  IC(params.pop_size, params.pe, Pop, promising, solver.getProblemDimension());
 
   std::vector<int> promisingSol;
   for (int i = 0; i < limitElite; i++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] BRKGA-CS interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] BRKGA-CS interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return false;
     }
 
     if (promising[i] == 1) {
-      promisingSol.push_back(i);
+      promisingSol.emplace_back(i);
     } else {
-      ChaoticInd(Pop[i], rhoe, solver.getProblemDimension());
+      ChaoticInd(Pop[i], params.rhoe, solver.getProblemDimension());
       solver.decodeSolution(Pop[i]);
     }
   }
@@ -320,32 +336,36 @@ static bool ApplyCommunityLocalSearch(std::vector<TSol> &Pop, TSol &bestInd,
   for (unsigned int i = 0; i < promisingSol.size(); i++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] BRKGA-CS interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] BRKGA-CS interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return false;
     }
 
-    int solIndex = promisingSol[i];
+    const int solIndex = promisingSol[i];
     if (i < 1) {
       RVND(Pop[solIndex], solver, runData.strategy, RKorder);
     }
 
-    if (Pop[solIndex].ofv < bestInd.ofv) {
-      delta = std::max(delta, ComputeDelta(bestInd.ofv, Pop[solIndex].ofv));
-      bestInd = Pop[solIndex];
-      bestGeneration = numGenerations;
-      noImprovBRKGA = 0;
+    if (Pop[solIndex].ofv < state.best_ind.ofv) {
+      state.delta =
+          std::max(state.delta, ComputeDelta(state.best_ind.ofv, Pop[solIndex].ofv));
+      state.best_ind = Pop[solIndex];
+      state.best_generation = state.num_generations;
+      state.no_improv_brkga = 0;
 
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] BRKGA-CS (LS) encontrou nova melhor solucao: ofv=" 
-                  << bestInd.ofv << std::endl;
+        std::cout
+            << "[DEBUG][MH] BRKGA-CS (LS) encontrou nova melhor solucao: ofv="
+            << state.best_ind.ofv << std::endl;
       }
 
-      UpdatePoolSolutions(bestInd, method, runData.debug, runData.poolUpdateMethod);
+      UpdatePoolSolutions(state.best_ind, state.method, runData.debug,
+                          runData.poolUpdateMethod);
     }
   }
 
-  std::sort(Pop.begin(), Pop.end(), sortByFitness);
+  std::ranges::sort(Pop, sortByFitness);
   return true;
 }
 
@@ -484,13 +504,19 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
       PopInter[i] = Pop[i];
     }
 
+    const BrkgaCsParams cs_params{
+        .pop_size = p,
+        .pe = pe,
+        .pm = pm,
+        .rhoe = rhoe,
+    };
     double bestOFV = INFINITY;
-    if (!CrossoverMating(p, pe, pm, rhoe, PopInter, Pop, bestOFV, solver, runData)) {
+    if (!CrossoverMating(cs_params, PopInter, Pop, bestOFV, solver, runData)) {
       break;
     }
 
     Pop = PopInter;
-    std::sort(Pop.begin(), Pop.end(), sortByFitness);
+    std::ranges::sort(Pop, sortByFitness);
 
     if (Pop[0].ofv < bestInd.ofv) {
       delta = std::max(delta, ComputeDelta(bestInd.ofv, Pop[0].ofv));
@@ -546,11 +572,22 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
 
     // Local Search in Communities
     if (noImprovBRKGA == 0 || noImprovBRKGA > 10) {
-      if (!ApplyCommunityLocalSearch(Pop, bestInd, p, pe, rhoe, bestGeneration,
-                                    numGenerations, noImprovBRKGA, delta, RKorder,
-                                    solver, runData, method)) {
+      BrkgaCsSearchState ls_state{
+          .best_ind = bestInd,
+          .best_generation = bestGeneration,
+          .num_generations = numGenerations,
+          .no_improv_brkga = noImprovBRKGA,
+          .delta = delta,
+          .method = method,
+      };
+      if (!ApplyCommunityLocalSearch(Pop, cs_params, ls_state, RKorder, solver,
+                                     runData)) {
         break;
       }
+      bestInd = ls_state.best_ind;
+      bestGeneration = ls_state.best_generation;
+      noImprovBRKGA = ls_state.no_improv_brkga;
+      delta = ls_state.delta;
     }
 
     end_timeMH = get_time_in_seconds();

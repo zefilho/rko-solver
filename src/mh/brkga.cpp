@@ -87,21 +87,31 @@ static void UpdatePopSize(int p, double pe, double pm, double rhoe,
   std::sort(Pop.begin(), Pop.end(), sortByFitness);
 }
 
+struct BrkgaCrossoverParams {
+  int elite_count = 0;
+  int crossover_limit = 0;
+  int pop_size = 0;
+  double rhoe = 0.0;
+};
+
 // -------------------------------------------------------------------------
 // Helper: GenerateOffspring
 // -------------------------------------------------------------------------
-static bool GenerateOffspring(int eliteCount, int crossoverLimit, int p, double rhoe,
-                              std::vector<TSol> &PopInter, std::vector<TSol> &Pop,
-                              TSol &bestOff, RkoSolver &solver, const TRunData &runData) {
-  for (int i = eliteCount; i < crossoverLimit; i++) {
+[[nodiscard]] static bool
+GenerateOffspring(const BrkgaCrossoverParams &params,
+                  std::vector<TSol> &PopInter, std::vector<TSol> &Pop,
+                  TSol &bestOff, RkoSolver &solver, const TRunData &runData) {
+  for (int i = params.elite_count; i < params.crossover_limit; i++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] BRKGA interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] BRKGA interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return false;
     }
 
-    PopInter[i] = PUX(eliteCount, p, rhoe, Pop, solver.getProblemDimension());
+    PopInter[i] = PUX(params.elite_count, params.pop_size, params.rhoe, Pop,
+                      solver.getProblemDimension());
     solver.decodeSolution(PopInter[i]);
 
     if (PopInter[i].ofv < bestOff.ofv) {
@@ -267,8 +277,14 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     TSol bestOff;
     bestOff.ofv = std::numeric_limits<double>::infinity();
 
-    if (!GenerateOffspring(eliteCount, crossoverLimit, p, rhoe, PopInter, Pop,
-                          bestOff, solver, runData)) {
+    const BrkgaCrossoverParams cross_params{
+        .elite_count = eliteCount,
+        .crossover_limit = crossoverLimit,
+        .pop_size = p,
+        .rhoe = rhoe,
+    };
+    if (!GenerateOffspring(cross_params, PopInter, Pop, bestOff, solver,
+                           runData)) {
       break;
     }
 
@@ -279,7 +295,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
 
     Pop = PopInter;
 
-    std::sort(Pop.begin(), Pop.end(), sortByFitness);
+    std::ranges::sort(Pop, sortByFitness);
 
     if (Pop[0].ofv < bestInd.ofv) {
       bestGeneration = numGenerations;

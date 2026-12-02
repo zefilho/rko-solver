@@ -3,11 +3,24 @@
  */
 
 #include "rkolib/core/solver.hpp"
-#include "rkolib/core/context.hpp"
-#include "rkolib/core/method.hpp"
-#include "rkolib/utils/io.hpp"
 
-// Includes das Meta-heurísticas
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <numeric>
+#include <ranges>
+#include <span>
+
+#include <CLI/CLI.hpp>
+#include <omp.h>
+#include <yaml-cpp/yaml.h>
+
+#include "rkolib/core/context.hpp"
+#include "rkolib/core/exceptions.hpp"
+#include "rkolib/core/method.hpp"
 #include "rkolib/mh/aco.hpp"
 #include "rkolib/mh/brkga.hpp"
 #include "rkolib/mh/brkga_cs.hpp"
@@ -23,16 +36,15 @@
 #include "rkolib/mh/sa.hpp"
 #include "rkolib/mh/ts.hpp"
 #include "rkolib/mh/vns.hpp"
+#include "rkolib/utils/io.hpp"
 
-#include <CLI/CLI.hpp>
-#include <iostream>
-#include <numeric>
-#include <algorithm> // Necessário para std::min
-#include <omp.h>
-#include <yaml-cpp/yaml.h>
-
-// Headers for dynamic library loading
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -40,79 +52,10 @@
 
 namespace rkolib {
 
-// -------------------------------------------------------------------------
-// CONSTRUCTOR & DESTRUCTOR
-// -------------------------------------------------------------------------
-RkoSolver::RkoSolver()
-    : instancePath_(""), configPath_("config/yaml/config.yaml"),
-      problemInstance_(nullptr),
-      problemLibPath_(""), // Path to the plugin
-      libHandle_(nullptr), // Handle of the plugin in memory
-      numActiveMethods_(0),
-      bestObjective_(std::numeric_limits<double>::infinity()),
-      averageObjective_(0.0), bestTime_(0.0), totalTime_(0.0),
-      scalarizer_(std::make_unique<core::NormalizedWeightedTchebycheff>()) {
-  initializeRegistry();
-}
+namespace {
 
-RkoSolver::~RkoSolver() {
-  cleanup();
-  unloadProblemLibrary(); // Ensures the DLL/.so is unloaded
-}
-
-// -------------------------------------------------------------------------
-// INITIALIZATION
-// -------------------------------------------------------------------------
-void RkoSolver::initializeRegistry() {
-  algorithmRegistry_ = {{"BRKGA", mh::BRKGA},
-                        {"SA", mh::SA},
-                        {"GRASP", mh::GRASP},
-                        {"ILS", mh::ILS},
-                        {"VNS", mh::VNS},
-                        {"PSO", mh::PSO},
-                        {"GA", mh::GA},
-                        {"LNS", mh::LNS},
-                        {"BRKGA-CS", mh::BRKGA_CS},
-                        {"MultiStart", mh::MultiStart},
-                        {"IPR", mh::IPR},
-                        {"DE", mh::DE},
-                        {"TS", mh::TS},
-                        {"ACO", mh::ACO},
-                        {"EILS", mh::EILS}};
-}
-
-// -------------------------------------------------------------------------
-// ARGUMENT PARSING
-// -------------------------------------------------------------------------
-void RkoSolver::parseArguments(int argc, char *argv[]) {
-  CLI::App app{"RKO Library - Optimization Solver"};
-
-  app.add_option("-i,--instance", instancePath_, "Path to instance file")
-      ->required()
-      ->check(CLI::ExistingFile);
-
-  app.add_option("-t,--time", runData_.MAXTIME, "Max execution time (seconds)")
-      ->required();
-
-  app.add_option("-c,--config", configPath_, "Path to configuration file")
-      ->check(CLI::ExistingFile);
-
-  // Argument for the problem plugin
-  app.add_option("-p,--plugin", problemLibPath_,
-                 "Path to problem plugin (.so / .dll)")
-      ->required()
-      ->check(CLI::ExistingFile);
-
-  try {
-    app.parse(argc, argv);
-  } catch (const CLI::ParseError &e) {
-    app.exit(e);
-    throw;
-  }
-}
-
-static std::unique_ptr<core::IScalarizer> createScalarizerFromConfig(
-    const std::string &method, const YAML::Node &config) {
+[[nodiscard]] std::unique_ptr<core::IScalarizer>
+CreateScalarizerFromConfig(std::string_view method, const YAML::Node &config) {
   if (method == "WeightedSum") {
     return std::make_unique<core::WeightedSumScalarizer>();
   }
@@ -129,33 +72,146 @@ static std::unique_ptr<core::IScalarizer> createScalarizerFromConfig(
   return std::make_unique<core::NormalizedWeightedTchebycheff>();
 }
 
+void ExtractPoolNadir(std::span<const core::TSol> pool, int n_obj,
+                      std::vector<double> &pool_nadir, bool &valid_pool) {
+  for (const auto &s : pool) {
+    if (static_cast<int>(s.objs.size()) != n_obj) {
+      continue;
+    }
+    valid_pool = true;
+    for (int k = 0; k < n_obj; ++k) {
+      pool_nadir[k] = std::max(pool_nadir[k], s.objs[k]);
+    }
+  }
+}
+
+[[nodiscard]] bool UpdateNadirFromElitePool(std::span<const core::TSol> pool,
+                                            int n_obj,
+                                            std::span<const double> ideal_point,
+                                            std::vector<double> &nadir_point,
+                                            bool &bounds_initialized) {
+  if (pool.empty()) {
+    return false;
+  }
+
+  std::vector<double> pool_nadir(n_obj, -1.0e15);
+  bool valid_pool = false;
+  ExtractPoolNadir(pool, n_obj, pool_nadir, valid_pool);
+  if (!valid_pool) {
+    return false;
+  }
+
+  bool changed = false;
+  for (int k = 0; k < n_obj; ++k) {
+    if (pool_nadir[k] <= ideal_point[k] + 1e-6) {
+      pool_nadir[k] = ideal_point[k] + 1.0;
+    }
+    const double range =
+        std::max(1e-9, std::abs(nadir_point[k] - ideal_point[k]));
+    if (!bounds_initialized ||
+        (std::abs(pool_nadir[k] - nadir_point[k]) / range) > 0.005) {
+      nadir_point[k] = bounds_initialized
+                           ? (0.8 * nadir_point[k] + 0.2 * pool_nadir[k])
+                           : pool_nadir[k];
+      changed = true;
+    }
+  }
+  bounds_initialized = true;
+  return changed;
+}
+
+} // namespace
+
+// -------------------------------------------------------------------------
+// CONSTRUCTOR & DESTRUCTOR
+// -------------------------------------------------------------------------
+RkoSolver::RkoSolver() { initializeRegistry(); }
+
+RkoSolver::~RkoSolver() {
+  cleanup();
+  unloadProblemLibrary();
+}
+
+// -------------------------------------------------------------------------
+// INITIALIZATION
+// -------------------------------------------------------------------------
+void RkoSolver::initializeRegistry() {
+  algorithm_registry_ = {{"BRKGA", mh::BRKGA},
+                         {"SA", mh::SA},
+                         {"GRASP", mh::GRASP},
+                         {"ILS", mh::ILS},
+                         {"VNS", mh::VNS},
+                         {"PSO", mh::PSO},
+                         {"GA", mh::GA},
+                         {"LNS", mh::LNS},
+                         {"BRKGA-CS", mh::BRKGA_CS},
+                         {"MultiStart", mh::MultiStart},
+                         {"IPR", mh::IPR},
+                         {"DE", mh::DE},
+                         {"TS", mh::TS},
+                         {"ACO", mh::ACO},
+                         {"EILS", mh::EILS}};
+}
+
+// -------------------------------------------------------------------------
+// ARGUMENT PARSING
+// -------------------------------------------------------------------------
+void RkoSolver::parseArguments(int argc, char *argv[]) {
+  CLI::App app{"RKO Library - Optimization Solver"};
+
+  app.add_option("-i,--instance", config_.instance_path,
+                 "Path to instance file")
+      ->required()
+      ->check(CLI::ExistingFile);
+
+  app.add_option("-t,--time", config_.run_data.MAXTIME,
+                 "Max execution time (seconds)")
+      ->required();
+
+  app.add_option("-c,--config", config_.config_path,
+                 "Path to configuration file")
+      ->check(CLI::ExistingFile);
+
+  app.add_option("-p,--plugin", config_.problem_lib_path,
+                 "Path to problem plugin (.so / .dll)")
+      ->required()
+      ->check(CLI::ExistingFile);
+
+  try {
+    app.parse(argc, argv);
+  } catch (const CLI::ParseError &e) {
+    app.exit(e);
+    throw;
+  }
+}
+
 // -------------------------------------------------------------------------
 // CONFIGURATION LOADING
 // -------------------------------------------------------------------------
 void RkoSolver::loadConfiguration(const std::string &configFile) {
-  std::string targetConfig = configFile.empty() ? configPath_ : configFile;
+  const std::string target_config =
+      configFile.empty() ? config_.config_path : configFile;
   YAML::Node config;
   try {
-    config = YAML::LoadFile(targetConfig);
-  } catch (const std::exception &e) {
-    throw std::runtime_error("Erro ao carregar YAML (" + targetConfig +
-                             "): " + e.what());
+    config = YAML::LoadFile(target_config);
+  } catch (const YAML::Exception &e) {
+    throw core::ConfigurationException("Erro ao carregar YAML (" +
+                                       target_config + "): " + e.what());
   }
 
-  activateMethods_.clear();
-  numActiveMethods_ = 0;
+  activate_methods_.clear();
+  num_active_methods_ = 0;
 
   if (config["metaheuristics"]) {
     for (const auto &mh_node : config["metaheuristics"]) {
-      std::string name = mh_node.as<std::string>();
-      auto it = std::find_if(algorithmRegistry_.begin(), algorithmRegistry_.end(),
-                             [&name](const AlgorithmEntry &entry) {
-                               return entry.name == name;
-                             });
-      if (it != algorithmRegistry_.end()) {
-        activateMethods_.push_back(
-            static_cast<int>(std::distance(algorithmRegistry_.begin(), it)));
-        numActiveMethods_++;
+      const std::string name = mh_node.as<std::string>();
+      const auto it = std::ranges::find_if(
+          algorithm_registry_,
+          [&name](const AlgorithmEntry &entry) { return entry.name == name; });
+      if (it != algorithm_registry_.end()) {
+        activate_methods_.emplace_back(
+            static_cast<int>(std::distance(algorithm_registry_.begin(), it)));
+        num_active_methods_++;
       } else {
         std::cerr << "[Warning] Algoritmo desconhecido no YAML: " << name
                   << std::endl;
@@ -164,56 +220,56 @@ void RkoSolver::loadConfiguration(const std::string &configFile) {
   }
 
   if (auto settings = config["execution_settings"]) {
-    runData_.MAXRUNS = settings["max_runs"].as<int>(1);
-    runData_.debug = settings["debug_mode"].as<int>(0);
-    runData_.control = settings["control_mode"].as<int>(0);
+    config_.run_data.MAXRUNS = settings["max_runs"].as<int>(1);
+    config_.run_data.debug = settings["debug_mode"].as<int>(0);
+    config_.run_data.control = settings["control_mode"].as<int>(0);
   }
 
   if (auto params = config["search_parameters"]) {
-    runData_.strategy = params["local_search_strategy"].as<int>(1);
-    runData_.restart = params["restart_threshold"].as<float>(1.0f);
-    runData_.sizePool = params["elite_pool_size"].as<int>(10);
-    runData_.tauMinNM = params["tau_min_nm"].as<float>(0.005f);
-    runData_.tauMaxNM = params["tau_max_nm"].as<float>(0.20f);
+    config_.run_data.strategy = params["local_search_strategy"].as<int>(1);
+    config_.run_data.restart = params["restart_threshold"].as<float>(1.0f);
+    config_.run_data.sizePool = params["elite_pool_size"].as<int>(10);
+    config_.run_data.tauMinNM = params["tau_min_nm"].as<float>(0.005f);
+    config_.run_data.tauMaxNM = params["tau_max_nm"].as<float>(0.20f);
   }
 
-  std::string scalarizationMethod = "Tchebycheff";
+  std::string scalarization_method = "Tchebycheff";
   if (config["scalarization"]) {
-    scalarizationMethod = config["scalarization"].as<std::string>();
+    scalarization_method = config["scalarization"].as<std::string>();
   }
-  scalarizer_ = createScalarizerFromConfig(scalarizationMethod, config);
+  scalarizer_ = CreateScalarizerFromConfig(scalarization_method, config);
 
   if (config["default_weights"]) {
-    defaultWeights_.clear();
+    config_.default_weights.clear();
     for (const auto &w : config["default_weights"]) {
-      defaultWeights_.push_back(w.as<double>());
+      config_.default_weights.emplace_back(w.as<double>());
     }
   }
 
   if (config["pool_update_method"]) {
-    runData_.poolUpdateMethod = config["pool_update_method"].as<int>();
+    config_.run_data.poolUpdateMethod = config["pool_update_method"].as<int>();
   }
 
   if (config["ideal_point"]) {
-    userIdealPoint_.clear();
+    config_.user_ideal_point.clear();
     for (const auto &v : config["ideal_point"]) {
-      userIdealPoint_.push_back(v.as<double>());
+      config_.user_ideal_point.emplace_back(v.as<double>());
     }
   }
 
   if (config["nadir_point"]) {
-    userNadirPoint_.clear();
+    config_.user_nadir_point.clear();
     for (const auto &v : config["nadir_point"]) {
-      userNadirPoint_.push_back(v.as<double>());
+      config_.user_nadir_point.emplace_back(v.as<double>());
     }
   }
 
   if (config["fixed_ideal_point"]) {
-    fixedIdealPoint_ = config["fixed_ideal_point"].as<bool>();
+    config_.fixed_ideal_point = config["fixed_ideal_point"].as<bool>();
   }
 
   if (config["fixed_nadir_point"]) {
-    fixedNadirPoint_ = config["fixed_nadir_point"].as<bool>(false);
+    config_.fixed_nadir_point = config["fixed_nadir_point"].as<bool>(false);
   }
 
   std::cout << "Scalarization Strategy: " << scalarizer_->getName()
@@ -224,61 +280,67 @@ void RkoSolver::loadConfiguration(const std::string &configFile) {
 // PLUGIN LOADING (DYNAMIC LIBRARY)
 // -------------------------------------------------------------------------
 void RkoSolver::loadProblemData() {
-  std::cout << "[Info] Carregando plugin do problema: " << problemLibPath_
-            << "...\n";
+  std::cout << "[Info] Carregando plugin do problema: "
+            << config_.problem_lib_path << "...\n";
 
-  typedef core::IProblem *(*CreateProblemFunc)();
-  typedef void (*DestroyProblemFunc)(core::IProblem *);
+  using CreateProblemFn = core::IProblem *(*)();
+  using DestroyProblemFn = void (*)(core::IProblem *);
 
-  CreateProblemFunc createFunc = nullptr;
-  DestroyProblemFunc destroyFunc = nullptr;
+  CreateProblemFn create_func = nullptr;
+  DestroyProblemFn destroy_func = nullptr;
 
 #ifdef _WIN32
-  libHandle_ = LoadLibraryA(problemLibPath_.c_str());
-  if (!libHandle_)
-    throw std::runtime_error("Falha ao carregar a DLL do problema.");
-
-  createFunc =
-      (CreateProblemFunc)GetProcAddress((HMODULE)libHandle_, "create_problem");
-  destroyFunc = (DestroyProblemFunc)GetProcAddress((HMODULE)libHandle_,
-                                                   "destroy_problem");
-#else
-  libHandle_ = dlopen(problemLibPath_.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!libHandle_) {
-    throw std::runtime_error("Falha ao carregar o .so: " +
-                             std::string(dlerror()));
+  lib_handle_ = LoadLibraryA(config_.problem_lib_path.c_str());
+  if (!lib_handle_) {
+    throw core::PluginException("Falha ao carregar a DLL do problema: " +
+                                config_.problem_lib_path);
   }
 
-  createFunc = (CreateProblemFunc)dlsym(libHandle_, "create_problem");
-  destroyFunc = (DestroyProblemFunc)dlsym(libHandle_, "destroy_problem");
+  create_func = reinterpret_cast<CreateProblemFn>(
+      GetProcAddress(static_cast<HMODULE>(lib_handle_), "create_problem"));
+  destroy_func = reinterpret_cast<DestroyProblemFn>(
+      GetProcAddress(static_cast<HMODULE>(lib_handle_), "destroy_problem"));
+#else
+  lib_handle_ = dlopen(config_.problem_lib_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!lib_handle_) {
+    throw core::PluginException("Falha ao carregar o .so: " +
+                                std::string(dlerror()));
+  }
+
+  create_func =
+      reinterpret_cast<CreateProblemFn>(dlsym(lib_handle_, "create_problem"));
+  destroy_func = reinterpret_cast<DestroyProblemFn>(
+      dlsym(lib_handle_, "destroy_problem"));
 #endif
 
-  if (!createFunc || !destroyFunc) {
+  if (!create_func || !destroy_func) {
     unloadProblemLibrary();
-    throw std::runtime_error("Falha: Funções 'create_problem' ou "
-                             "'destroy_problem' não encontradas no plugin.");
+    throw core::PluginException(
+        "Falha: Funções 'create_problem' ou 'destroy_problem' não encontradas "
+        "no plugin.");
   }
 
-  problemInstance_ = std::shared_ptr<core::IProblem>(createFunc(), destroyFunc);
+  problem_instance_ =
+      std::shared_ptr<core::IProblem>(create_func(), destroy_func);
 
-  problemInstance_->setDebugMode(runData_.debug);
+  problem_instance_->setDebugMode(config_.run_data.debug);
 
-  std::cout << "[Info] Lendo instância: " << instancePath_ << "...\n";
-  problemInstance_->load(instancePath_);
+  std::cout << "[Info] Lendo instância: " << config_.instance_path << "...\n";
+  problem_instance_->load(config_.instance_path);
 }
 
 void RkoSolver::unloadProblemLibrary() {
-  if (problemInstance_) {
-    problemInstance_.reset();
+  if (problem_instance_) {
+    problem_instance_.reset();
   }
 
-  if (libHandle_) {
+  if (lib_handle_) {
 #ifdef _WIN32
-    FreeLibrary((HMODULE)libHandle_);
+    FreeLibrary(static_cast<HMODULE>(lib_handle_));
 #else
-    dlclose(libHandle_);
+    dlclose(lib_handle_);
 #endif
-    libHandle_ = nullptr;
+    lib_handle_ = nullptr;
   }
 }
 
@@ -293,55 +355,73 @@ void RkoSolver::run() {
   std::cout << "\n╔════════════════════════════════════════════════════════╗\n";
   std::cout << "║              RKO Solver - Optimization Framework       ║\n";
   std::cout << "╚════════════════════════════════════════════════════════╝\n";
-  std::cout << "\n[Info] Instance: " << instancePath_
-            << "\n[Info] Methods:  " << numActiveMethods_
-            << "\n[Info] Runs:     " << runData_.MAXRUNS
-            << "\n[Info] Time Limit: " << runData_.MAXTIME << "s" << std::endl;
+  std::cout << "\n[Info] Instance: " << config_.instance_path
+            << "\n[Info] Methods:  " << num_active_methods_
+            << "\n[Info] Runs:     " << config_.run_data.MAXRUNS
+            << "\n[Info] Time Limit: " << config_.run_data.MAXTIME << "s"
+            << std::endl;
 
   std::cout << "\nProcessing: " << std::flush;
-  char spinner[] = {'|', '/', '-', '\\'};
+  constexpr std::array<char, 4> kSpinner = {'|', '/', '-', '\\'};
 
-  for (int run = 0; run < runData_.MAXRUNS; ++run) {
-      std::cout << "\rProcessing: " << spinner[run % 4] << " [" << (run + 1) << "]" << std::flush;
-      executeRun(run);
+  for (int run = 0; run < config_.run_data.MAXRUNS; ++run) {
+    std::cout << "\rProcessing: " << kSpinner[run % kSpinner.size()] << " ["
+              << (run + 1) << "]" << std::flush;
+    executeRun(run);
   }
   std::cout << "\rProcessing: Pronto!       \n" << std::endl;
 
   computeFinalStatistics();
   displayResults();
 
-  std::vector<std::string> activeAlgorithms;
-  activeAlgorithms.reserve(numActiveMethods_);
-  for (int i = 0; i < numActiveMethods_; ++i) {
-      activeAlgorithms.push_back(getActiveName(i));
+  std::vector<std::string> active_algorithms;
+  active_algorithms.reserve(num_active_methods_);
+  for (int i = 0; i < num_active_methods_; ++i) {
+    active_algorithms.emplace_back(getActiveName(i));
   }
 
-  int dimension = getProblemDimension();
-  auto& ctx = core::SolverContext::instance();
+  const int dimension = getProblemDimension();
+  auto &ctx = core::SolverContext::instance();
 
-  if (runData_.debug == 0) { 
-      utils::WriteSolution(activeAlgorithms, bestSolutionGlobal_, bestTime_, totalTime_, instancePath_, dimension);
-      utils::WritePoolSolutions(activeAlgorithms, ctx.getPool(), instancePath_, dimension);
-      
-      if(problemInstance_->getNumObjectives() > 1){
-        utils::WriteMultiObjectiveResults(activeAlgorithms, bestObjective_, bestSolutionGlobal_.objs, averageObjective_, objectiveValues_, bestTime_, totalTime_, instancePath_);
-      } else {
-        utils::WriteResults(activeAlgorithms, bestObjective_, averageObjective_, objectiveValues_, bestTime_, totalTime_, instancePath_);
-      }
-      
+  if (config_.run_data.debug == 0) {
+    utils::WriteSolution(active_algorithms, state_.best_solution_global,
+                         state_.best_time, state_.total_time,
+                         config_.instance_path, dimension);
+    utils::WritePoolSolutions(active_algorithms, ctx.getPool(),
+                              config_.instance_path, dimension);
+
+    const utils::RunResultSummary summary{
+        .algorithms = active_algorithms,
+        .best_ofv = state_.best_objective,
+        .real_objs = state_.best_solution_global.objs,
+        .avg_ofv = state_.average_objective,
+        .all_ofvs = state_.objective_values,
+        .best_time = state_.best_time,
+        .total_time = state_.total_time,
+        .instance = config_.instance_path,
+        .out_dir = "results",
+    };
+
+    if (problem_instance_->getNumObjectives() > 1) {
+      utils::WriteMultiObjectiveResults(summary);
+    } else {
+      utils::WriteResults(summary);
+    }
   } else {
-      utils::WriteSolutionScreen(activeAlgorithms, bestSolutionGlobal_, bestTime_, totalTime_, instancePath_, dimension, ctx.getPool());
+    utils::WriteSolutionScreen(active_algorithms, state_.best_solution_global,
+                               state_.best_time, state_.total_time,
+                               config_.instance_path, dimension);
   }
 
-  utils::WriteConvergenceLog(convergenceHistory_, "results");
+  utils::WriteConvergenceLog(state_.convergence_history, "results");
 }
 
 void RkoSolver::validateConfiguration() {
-  if (numActiveMethods_ == 0) {
-    throw std::runtime_error("No optimization method selected.");
+  if (num_active_methods_ == 0) {
+    throw core::ConfigurationException("No optimization method selected.");
   }
-  if (instancePath_.empty()) {
-    throw std::runtime_error("Instance path not provided.");
+  if (config_.instance_path.empty()) {
+    throw core::ConfigurationException("Instance path not provided.");
   }
 }
 
@@ -349,113 +429,99 @@ void RkoSolver::validateConfiguration() {
 // RUN EXECUTION
 // -------------------------------------------------------------------------
 void RkoSolver::executeRun(int runIndex) {
-  
   auto &ctx = core::SolverContext::instance();
 
-  unsigned int seed =
-      (runData_.debug)
-          ? (1234 + runIndex)
+  const unsigned int seed =
+      (config_.run_data.debug)
+          ? static_cast<unsigned int>(1234 + runIndex)
           : static_cast<unsigned int>(
                 std::chrono::steady_clock::now().time_since_epoch().count());
 
-  int max_threads = std::max(omp_get_max_threads(), numActiveMethods_);
+  const int max_threads = std::max(omp_get_max_threads(), num_active_methods_);
   ctx.setSeed(seed, max_threads);
 
-  int nObj = problemInstance_->getNumObjectives();
-  initReferencePoints(nObj);
+  const int n_obj = problem_instance_->getNumObjectives();
+  initReferencePoints(n_obj);
 
-  core::TSol bestSolutionRun;
-  bestSolutionRun.ofv = std::numeric_limits<double>::infinity();
+  core::TSol best_solution_run;
+  best_solution_run.ofv = std::numeric_limits<double>::infinity();
 
-  double startTime = omp_get_wtime();
+  const double start_time = omp_get_wtime();
   ctx.setRunStartTime(core::get_time_in_seconds());
 
   ctx.resetStopFlag();
 
-  ctx.initializePool(runData_.sizePool);
-  core::CreatePoolSolutions(*this, runData_.sizePool);
+  ctx.initializePool(config_.run_data.sizePool);
+  core::CreatePoolSolutions(*this, config_.run_data.sizePool);
 
-  // CRÍTICO: Após criar o Pool inicial, recalcula todos os OFVs do Pool
-  // usando o Ideal/Nadir real do Pool (elimina o falso ofv = 0.0 da 1ª solução!)
   syncReferencePointsAndPool(nullptr);
 
-  bestSolutionRun = ctx.getBestSolution();
+  best_solution_run = ctx.getBestSolution();
 
-  executeParallelMethods(startTime, bestSolutionRun, seed);
+  executeParallelMethods(start_time, best_solution_run, seed);
 
-  double endTime = omp_get_wtime();
-  updateStatistics(bestSolutionRun, startTime, endTime);
+  const double end_time = omp_get_wtime();
+  updateStatistics(best_solution_run, start_time, end_time);
 }
 
 // -------------------------------------------------------------------------
-// EXECUÇÃO PARALELA 
+// EXECUÇÃO PARALELA
 // -------------------------------------------------------------------------
 void RkoSolver::executeParallelMethods(double startTime,
                                        core::TSol &bestSolutionRun,
                                        unsigned int /*baseSeed*/) {
   auto &ctx = core::SolverContext::instance();
-  omp_set_num_threads(numActiveMethods_);
+  omp_set_num_threads(num_active_methods_);
 
-  // Only one parallel region. Threads are born here and die at the end of the round.
-  #pragma omp parallel
+#pragma omp parallel
   {
-    while ((omp_get_wtime() - startTime) < runData_.MAXTIME) {
+    while ((omp_get_wtime() - startTime) < config_.run_data.MAXTIME) {
 
-      #pragma omp single
-      {
-        ctx.resetStopFlag();
-      }
-      // Ensures the stopFlag is cleared for all before starting
-      #pragma omp barrier 
+#pragma omp single
+      { ctx.resetStopFlag(); }
+#pragma omp barrier
 
-      // 1. Manual distribution (Much safer and lighter than #pragma omp for)
-      int tid = omp_get_thread_num();
-      
-      if (tid < numActiveMethods_) {
+      const int tid = omp_get_thread_num();
+
+      if (tid < num_active_methods_) {
         try {
-          // Thread roda sua MH correspondente.
-          getActiveFunction(tid)(runData_, *this);
-        } catch (const std::exception& e) {
-          #pragma omp critical
-          std::cerr << "[T-" << tid << "] Exception: " << e.what() << std::endl;
-        } catch (...) {
-          #pragma omp critical
-          std::cerr << "[T-" << tid << "] Unknown Error" << std::endl;
+          getActiveFunction(tid)(config_.run_data, *this);
+        } catch (const core::RkoSolverException &e) {
+#pragma omp critical
+          std::cerr << "[T-" << tid << "] RKO Exception: " << e.what()
+                    << std::endl;
+        } catch (const std::exception &e) {
+#pragma omp critical
+          std::cerr << "[T-" << tid << "] Standard Exception: " << e.what()
+                    << std::endl;
         }
-        
-        // 2. The first MH that meets the stopping criterion (or finds the optimum) 
-        // raises the flag for the others to stop peacefully.
+
         ctx.signalStop();
       }
 
-      // 3. CRITICAL BARRIER: Wait for ALL MHs to see the flag and exit their functions
-      #pragma omp barrier 
+#pragma omp barrier
 
-      // 4. Only one thread updates the global best of the round
-      #pragma omp single
+#pragma omp single
       {
-        // 1. Antes de comparar quem ganhou a rodada, sincroniza a régua (Ideal/Nadir)
-        // e re-escalariza tanto o ctxBest quanto o bestSolutionRun na mesma régua!
         syncReferencePointsAndPool(&bestSolutionRun);
 
-        core::TSol ctxBest = ctx.getBestSolution();
-        if (ctxBest.ofv < bestSolutionRun.ofv) {
-          bestSolutionRun = ctxBest;
+        const core::TSol ctx_best = ctx.getBestSolution();
+        if (ctx_best.ofv < bestSolutionRun.ofv) {
+          bestSolutionRun = ctx_best;
 
-          double currentTime = omp_get_wtime() - startTime;
-          convergenceHistory_.push_back({currentTime, ctxBest.nameMH, ctxBest.ofv});
+          const double current_time = omp_get_wtime() - startTime;
+          state_.convergence_history.emplace_back(current_time, ctx_best.nameMH,
+                                                  ctx_best.ofv);
         }
 
-        if ((omp_get_wtime() - startTime) < runData_.MAXTIME) {
-          core::CreatePoolSolutions(*this, runData_.sizePool);
+        if ((omp_get_wtime() - startTime) < config_.run_data.MAXTIME) {
+          core::CreatePoolSolutions(*this, config_.run_data.sizePool);
           syncReferencePointsAndPool(&bestSolutionRun);
         }
       }
-      // No thread advances while the update does not finish
-      #pragma omp barrier 
-
-    } // End of while(MAXTIME)
-  } // End of parallel block. The threads are returned clean to the OS.
+#pragma omp barrier
+    }
+  }
 
   ctx.resetStopFlag();
 }
@@ -464,69 +530,63 @@ void RkoSolver::executeParallelMethods(double startTime,
 // STATISTICS & RESULTS
 // -------------------------------------------------------------------------
 void RkoSolver::initializeStatistics() {
-  bestObjective_ = std::numeric_limits<double>::infinity();
-  averageObjective_ = 0.0;
-  totalTime_ = 0.0;
-  bestTime_ = 0.0;
-  bestSolutionGlobal_.ofv = std::numeric_limits<double>::infinity();
-  objectiveValues_.clear();
-  objectiveValues_.reserve(runData_.MAXRUNS);
-  convergenceHistory_.clear();
+  state_.best_objective = std::numeric_limits<double>::infinity();
+  state_.average_objective = 0.0;
+  state_.total_time = 0.0;
+  state_.best_time = 0.0;
+  state_.best_solution_global.ofv = std::numeric_limits<double>::infinity();
+  state_.objective_values.clear();
+  state_.objective_values.reserve(config_.run_data.MAXRUNS);
+  state_.convergence_history.clear();
 }
 
 void RkoSolver::updateStatistics(const core::TSol &runSolution,
                                  double startTime, double endTime) {
-  double runTime = endTime - startTime;
+  const double run_time = endTime - startTime;
 
-  core::TSol validRunSol = runSolution;
-  if (problemInstance_->getNumObjectives() > 1 && scalarizer_) {
-    std::vector<double> weights = defaultWeights_;
-    if (weights.empty() && !validRunSol.objs.empty()) {
-      weights.assign(validRunSol.objs.size(), 1.0 / static_cast<double>(validRunSol.objs.size()));
+  core::TSol valid_run_sol = runSolution;
+  if (problem_instance_->getNumObjectives() > 1 && scalarizer_) {
+    std::vector<double> weights = config_.default_weights;
+    if (weights.empty() && !valid_run_sol.objs.empty()) {
+      weights.assign(valid_run_sol.objs.size(),
+                     1.0 / static_cast<double>(valid_run_sol.objs.size()));
     }
 
-    // Garante que o Ideal/Nadir global incorpore os melhores limites desta Run
-    for (size_t k = 0; k < validRunSol.objs.size(); ++k) {
-      if (!fixedIdealPoint_ && validRunSol.objs[k] < idealPoint_[k]) {
-        idealPoint_[k] = validRunSol.objs[k];
+    for (size_t k = 0; k < valid_run_sol.objs.size(); ++k) {
+      if (!config_.fixed_ideal_point &&
+          valid_run_sol.objs[k] < state_.ideal_point[k]) {
+        state_.ideal_point[k] = valid_run_sol.objs[k];
       }
     }
 
-    validRunSol.ofv = scalarizer_->scalarize(validRunSol, weights, idealPoint_, nadirPoint_);
+    valid_run_sol.ofv = scalarizer_->scalarize(
+        valid_run_sol, weights, state_.ideal_point, state_.nadir_point);
 
-    // CRÍTICO: Re-avalia o bestSolutionGlobal_ na mesma régua (idealPoint_/nadirPoint_)
-    // antes da comparação entre Runs!
-    if (!bestSolutionGlobal_.objs.empty()) {
-      bestSolutionGlobal_.ofv =
-          scalarizer_->scalarize(bestSolutionGlobal_, weights, idealPoint_, nadirPoint_);
-      bestObjective_ = bestSolutionGlobal_.ofv;
+    if (!state_.best_solution_global.objs.empty()) {
+      state_.best_solution_global.ofv = scalarizer_->scalarize(
+          state_.best_solution_global, weights, state_.ideal_point,
+          state_.nadir_point);
+      state_.best_objective = state_.best_solution_global.ofv;
     }
   }
 
-  // 1. Unificação da checagem do Melhor Global (Garante sincronia de estado)
-  if (validRunSol.ofv < bestSolutionGlobal_.ofv) {
-    
-    bestSolutionGlobal_ = validRunSol; // Cópia profunda da solução completa
-    bestObjective_ = validRunSol.ofv;  // Cache rápido da função objetivo
-    
-    // 2. Correção da precisão do tempo
-    // Se a struct TSol registrou o momento exato do "achado" (best_time), usamos ele.
-    // Caso contrário, fazemos o fallback para o tempo total da rodada.
-    if (validRunSol.best_time > 0.0) {
-        bestTime_ = validRunSol.best_time; 
-    } else {
-        bestTime_ = runTime;
-    }
+  if (valid_run_sol.ofv < state_.best_solution_global.ofv) {
+    state_.best_solution_global = valid_run_sol;
+    state_.best_objective = valid_run_sol.ofv;
+    state_.best_time =
+        (valid_run_sol.best_time > 0.0) ? valid_run_sol.best_time : run_time;
   }
 
-  // 3. Acumuladores globais para cálculo de média no final
-  averageObjective_ += validRunSol.ofv;
-  objectiveValues_.push_back(validRunSol.ofv);
-  totalTime_ += runTime; 
+  state_.average_objective += valid_run_sol.ofv;
+  state_.objective_values.emplace_back(valid_run_sol.ofv);
+  state_.total_time += run_time;
 }
 
 void RkoSolver::computeFinalStatistics() {
-  if (runData_.MAXRUNS > 0) { averageObjective_ /= runData_.MAXRUNS; totalTime_ /= runData_.MAXRUNS; }
+  if (config_.run_data.MAXRUNS > 0) {
+    state_.average_objective /= config_.run_data.MAXRUNS;
+    state_.total_time /= config_.run_data.MAXRUNS;
+  }
 }
 
 void RkoSolver::displayResults() {
@@ -535,204 +595,168 @@ void RkoSolver::displayResults() {
             << "╚════════════════════════════════════════════════════════╝\n";
   std::cout << std::fixed << std::setprecision(5);
 
-  if (problemInstance_->getNumObjectives() <= 1) {
-    std::cout << "Best Objective:    " << std::abs(bestObjective_) << "\n"
-              << "Average Objective: " << std::abs(averageObjective_) << "\n"
-              << "Avg Run Time:      " << totalTime_ << "s\n";
+  if (problem_instance_->getNumObjectives() <= 1) {
+    std::cout << "Best Objective:    " << std::abs(state_.best_objective)
+              << "\n"
+              << "Average Objective: " << std::abs(state_.average_objective)
+              << "\n"
+              << "Avg Run Time:      " << state_.total_time << "s\n";
   } else {
-    std::cout << "Scalarized Fitness (Dist): " << bestObjective_ << " (Minimization)\n";
+    std::cout << "Scalarized Fitness (Dist): " << state_.best_objective
+              << " (Minimization)\n";
     std::cout << "Real Objectives Values:    [ ";
-    for (double val : bestSolutionGlobal_.objs) { std::cout << val << " "; }
-    std::cout << "]\nAvg Run Time:              " << totalTime_ << "s\n";
+    for (double val : state_.best_solution_global.objs) {
+      std::cout << val << " ";
+    }
+    std::cout << "]\nAvg Run Time:              " << state_.total_time << "s\n";
     std::cout << "Ideal Point Found:         [ ";
-    for (double v : idealPoint_) std::cout << v << " ";
+    for (double v : state_.ideal_point) {
+      std::cout << v << " ";
+    }
     std::cout << "]\n";
   }
 
-  auto &ctx = core::SolverContext::instance();
+  const auto &ctx = core::SolverContext::instance();
   utils::PrintPoolSolutions(ctx.getPool(), getProblemDimension());
 }
 
 void RkoSolver::cleanup() {}
 
 // -------------------------------------------------------------------------
-// EVALUATION CORE 
+// EVALUATION CORE
 // -------------------------------------------------------------------------
-void RkoSolver::decodeSolution(core::TSol &sol, const std::vector<double> &lambda) {
-  problemInstance_->decode(sol);
+void RkoSolver::decodeSolution(core::TSol &sol,
+                               const std::vector<double> &lambda) {
+  problem_instance_->decode(sol);
 
-  if (problemInstance_->getNumObjectives() <= 1) {
+  if (problem_instance_->getNumObjectives() <= 1) {
     if (!sol.objs.empty()) {
       sol.ofv = sol.objs[0];
     }
     return;
   }
 
-  std::vector<double> activeLambda = lambda;
-  if (activeLambda.empty()) {
-    if (!defaultWeights_.empty()) {
-      activeLambda = defaultWeights_;
+  std::vector<double> active_lambda = lambda;
+  if (active_lambda.empty()) {
+    if (!config_.default_weights.empty()) {
+      active_lambda = config_.default_weights;
     } else {
-      activeLambda.assign(sol.objs.size(), 1.0 / static_cast<double>(sol.objs.size()));
+      active_lambda.assign(sol.objs.size(),
+                           1.0 / static_cast<double>(sol.objs.size()));
     }
   }
 
-  #pragma omp critical(scalarization_lock)
+#pragma omp critical(scalarization_lock)
   {
     const size_t m = sol.objs.size();
-    if (m > idealPoint_.size()) {
-      idealPoint_.resize(m, 1.0e15);
-      candIdealPoint_.resize(m, 1.0e15);
-      nadirPoint_.resize(m, -1.0e15);
+    if (m > state_.ideal_point.size()) {
+      state_.ideal_point.resize(m, 1.0e15);
+      state_.cand_ideal_point.resize(m, 1.0e15);
+      state_.nadir_point.resize(m, -1.0e15);
     }
 
     for (size_t k = 0; k < m; ++k) {
-      // Registra candidato a Ideal
-      if (!fixedIdealPoint_ && sol.objs[k] < candIdealPoint_[k]) {
-        candIdealPoint_[k] = sol.objs[k];
-        // Na fase de aquecimento (CreatePoolSolutions), já reflete no idealPoint_
-        if (!boundsInitialized_ && sol.objs[k] < idealPoint_[k]) {
-          idealPoint_[k] = sol.objs[k];
+      if (!config_.fixed_ideal_point && sol.objs[k] < state_.cand_ideal_point[k]) {
+        state_.cand_ideal_point[k] = sol.objs[k];
+        if (!state_.bounds_initialized && sol.objs[k] < state_.ideal_point[k]) {
+          state_.ideal_point[k] = sol.objs[k];
         }
       }
 
-      // ATENÇÃO: Só expande nadirPoint_ diretamente durante o aquecimento inicial (!boundsInitialized_)
-      // e ignorando soluções penalizadas (ex: > 1e12). Após o Pool existir, syncReferencePointsAndPool cuida do Nadir!
-      if (!fixedNadirPoint_ && !boundsInitialized_ && sol.objs[k] < 1.0e12) {
-        if (sol.objs[k] > nadirPoint_[k]) {
-          nadirPoint_[k] = sol.objs[k];
+      if (!config_.fixed_nadir_point && !state_.bounds_initialized &&
+          sol.objs[k] < 1.0e12) {
+        if (sol.objs[k] > state_.nadir_point[k]) {
+          state_.nadir_point[k] = sol.objs[k];
         }
       }
 
-      // Proteção contra a armadilha da 1ª solução (Ideal == Nadir):
-      // Se ainda não há amplitude conhecida para o objetivo k, garante um range base proporcional
-      if (nadirPoint_[k] <= idealPoint_[k] + 1e-7) {
-        nadirPoint_[k] = idealPoint_[k] + std::max(1.0, std::abs(idealPoint_[k]) * 0.1);
+      if (state_.nadir_point[k] <= state_.ideal_point[k] + 1e-7) {
+        state_.nadir_point[k] =
+            state_.ideal_point[k] +
+            std::max(1.0, std::abs(state_.ideal_point[k]) * 0.1);
       }
     }
 
-    sol.ofv = scalarizer_->scalarize(sol, activeLambda, idealPoint_, nadirPoint_);
+    sol.ofv = scalarizer_->scalarize(sol, active_lambda, state_.ideal_point,
+                                     state_.nadir_point);
   }
 }
 
-
 int RkoSolver::getProblemDimension() const {
-  return problemInstance_->getDimension();
+  return problem_instance_->getDimension();
 }
 
 int RkoSolver::getNumObjectives() const {
-  return problemInstance_->getNumObjectives();
+  return problem_instance_->getNumObjectives();
 }
 
 void RkoSolver::initReferencePoints(int nObj) {
-  if (nObj <= 1)
+  if (nObj <= 1) {
     return;
+  }
 
-  candIdealPoint_.assign(nObj, 1.0e15);
-  boundsInitialized_ = false;
+  state_.cand_ideal_point.assign(nObj, 1.0e15);
+  state_.bounds_initialized = false;
 
-  if (!userIdealPoint_.empty() && static_cast<int>(userIdealPoint_.size()) == nObj) {
-    idealPoint_ = userIdealPoint_;
-    candIdealPoint_ = userIdealPoint_;
+  if (!config_.user_ideal_point.empty() &&
+      static_cast<int>(config_.user_ideal_point.size()) == nObj) {
+    state_.ideal_point = config_.user_ideal_point;
+    state_.cand_ideal_point = config_.user_ideal_point;
   } else {
-    idealPoint_.assign(nObj, 1.0e15);
+    state_.ideal_point.assign(nObj, 1.0e15);
   }
 
-  if (!userNadirPoint_.empty() && static_cast<int>(userNadirPoint_.size()) == nObj) {
-    nadirPoint_ = userNadirPoint_;
-    boundsInitialized_ = true;
+  if (!config_.user_nadir_point.empty() &&
+      static_cast<int>(config_.user_nadir_point.size()) == nObj) {
+    state_.nadir_point = config_.user_nadir_point;
+    state_.bounds_initialized = true;
   } else {
-    nadirPoint_.assign(nObj, -1.0e15);
+    state_.nadir_point.assign(nObj, -1.0e15);
   }
-}
-
-static void extractPoolNadir(const std::vector<core::TSol> &pool, int nObj,
-                             std::vector<double> &poolNadir, bool &validPool) {
-  for (const auto &s : pool) {
-    if (static_cast<int>(s.objs.size()) != nObj) {
-      continue;
-    }
-    validPool = true;
-    for (int k = 0; k < nObj; ++k) {
-      poolNadir[k] = std::max(poolNadir[k], s.objs[k]);
-    }
-  }
-}
-
-static bool updateNadirFromElitePool(const std::vector<core::TSol> &pool, int nObj,
-                                    const std::vector<double> &idealPoint,
-                                    std::vector<double> &nadirPoint,
-                                    bool &boundsInitialized) {
-  if (pool.empty()) {
-    return false;
-  }
-
-  std::vector<double> poolNadir(nObj, -1.0e15);
-  bool validPool = false;
-  extractPoolNadir(pool, nObj, poolNadir, validPool);
-  if (!validPool) {
-    return false;
-  }
-
-  bool changed = false;
-  for (int k = 0; k < nObj; ++k) {
-    if (poolNadir[k] <= idealPoint[k] + 1e-6) {
-      poolNadir[k] = idealPoint[k] + 1.0;
-    }
-    double range = std::max(1e-9, std::abs(nadirPoint[k] - idealPoint[k]));
-    if (!boundsInitialized || (std::abs(poolNadir[k] - nadirPoint[k]) / range) > 0.005) {
-      nadirPoint[k] = boundsInitialized
-                          ? (0.8 * nadirPoint[k] + 0.2 * poolNadir[k])
-                          : poolNadir[k];
-      changed = true;
-    }
-  }
-  boundsInitialized = true;
-  return changed;
 }
 
 void RkoSolver::syncReferencePointsAndPool(core::TSol *bestRunSol) {
-  int nObj = problemInstance_->getNumObjectives();
-  if (nObj <= 1 || !scalarizer_)
+  const int n_obj = problem_instance_->getNumObjectives();
+  if (n_obj <= 1 || !scalarizer_) {
     return;
+  }
 
   auto &ctx = core::SolverContext::instance();
   auto &pool = ctx.getPool();
 
-  bool boundsChanged = false;
+  bool bounds_changed = false;
 
-  // 1. Atualiza o IdealPoint com o melhor visto pelas threads até agora
-  if (!fixedIdealPoint_) {
-    for (int k = 0; k < nObj; ++k) {
-      if (candIdealPoint_[k] < idealPoint_[k] - 1e-7) {
-        idealPoint_[k] = candIdealPoint_[k];
-        boundsChanged = true;
+  if (!config_.fixed_ideal_point) {
+    for (int k = 0; k < n_obj; ++k) {
+      if (state_.cand_ideal_point[k] < state_.ideal_point[k] - 1e-7) {
+        state_.ideal_point[k] = state_.cand_ideal_point[k];
+        bounds_changed = true;
       }
     }
   }
 
-  // 2. Calcula o NadirPoint a partir do Pool de Elite (Evita contaminação por soluções lixo!)
-  if (!fixedNadirPoint_ &&
-      updateNadirFromElitePool(pool, nObj, idealPoint_, nadirPoint_, boundsInitialized_)) {
-    boundsChanged = true;
+  if (!config_.fixed_nadir_point &&
+      UpdateNadirFromElitePool(pool, n_obj, state_.ideal_point,
+                               state_.nadir_point, state_.bounds_initialized)) {
+    bounds_changed = true;
   }
 
-  if (!boundsChanged)
+  if (!bounds_changed) {
     return;
-
-  // 3. Se a régua mudou, RE-ESCALARIZA todo o Pool e os Incumbentes na MESMA régua!
-  // Isso elimina 100% do bug da 1ª solução com ofv = 0.0 e o Fitness Drift.
-  std::vector<double> weights = defaultWeights_;
-  if (weights.empty()) {
-    weights.assign(nObj, 1.0 / static_cast<double>(nObj));
   }
 
-  // 3. Re-escalariza todo o Pool e reordena (garantindo que pool_[0] seja o verdadeiro líder!)
-  ctx.rescalarizePool(*scalarizer_, weights, idealPoint_, nadirPoint_);
+  std::vector<double> weights = config_.default_weights;
+  if (weights.empty()) {
+    weights.assign(n_obj, 1.0 / static_cast<double>(n_obj));
+  }
 
-  // 4. Re-escalariza também o bestSolutionRun para comparação justa no #pragma omp single
+  ctx.rescalarizePool(*scalarizer_, weights, state_.ideal_point,
+                      state_.nadir_point);
+
   if (bestRunSol != nullptr && !bestRunSol->objs.empty()) {
-    bestRunSol->ofv = scalarizer_->scalarize(*bestRunSol, weights, idealPoint_, nadirPoint_);
+    bestRunSol->ofv = scalarizer_->scalarize(*bestRunSol, weights,
+                                             state_.ideal_point,
+                                             state_.nadir_point);
   }
 }
 
@@ -740,15 +764,17 @@ void RkoSolver::syncReferencePointsAndPool(core::TSol *bestRunSol) {
 // HELPER ACCESSORS
 // -------------------------------------------------------------------------
 std::string RkoSolver::getActiveName(int index) const {
-  if (index < 0 || index >= numActiveMethods_) return "Unknown";
-  int registryIndex = activateMethods_[index];
-  return algorithmRegistry_[registryIndex].name;
+  if (index < 0 || index >= num_active_methods_) {
+    return "Unknown";
+  }
+  const int registry_index = activate_methods_[index];
+  return algorithm_registry_[registry_index].name;
 }
 
 std::function<void(const core::TRunData &, RkoSolver &)>
 RkoSolver::getActiveFunction(int index) const {
-  int registryIndex = activateMethods_[index];
-  return algorithmRegistry_[registryIndex].function;
+  const int registry_index = activate_methods_[index];
+  return algorithm_registry_[registry_index].function;
 }
 
 } // namespace rkolib

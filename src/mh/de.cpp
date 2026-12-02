@@ -77,21 +77,31 @@ static TSol GenerateTrialDE(int targetIdx, int sizePop, double Cr, double F,
   return trial;
 }
 
+struct DeGenerationState {
+  int size_pop = 200;
+  double cr = 0.50;
+  double f = 0.50;
+  TSol best_ind;
+  double best_of_current = std::numeric_limits<double>::infinity();
+  int best_generation = 0;
+  int num_generations = 0;
+  int improv = 0;
+  double delta = 0.0;
+  float current_time = 0.0f;
+  std::string_view method = "DE";
+};
+
 // -------------------------------------------------------------------------
 // Helper Function: EvolveGenerationDE
 // -------------------------------------------------------------------------
-static bool EvolveGenerationDE(int sizePop, double Cr, double F,
-                               const std::vector<TSol> &Pop,
-                               std::vector<TSol> &PopNew, TSol &bestInd,
-                               double &bestOFcurrent, int &bestGeneration,
-                               int numGenerations, int &improv, double &delta,
-                               float currentTime, std::vector<int> &RKorder,
-                               RkoSolver &solver, const TRunData &runData,
-                               const char *method) {
-  double maxTimeRestart =
+[[nodiscard]] static bool
+EvolveGenerationDE(const std::vector<TSol> &Pop, std::vector<TSol> &PopNew,
+                   DeGenerationState &state, std::vector<int> &RKorder,
+                   RkoSolver &solver, const TRunData &runData) {
+  const double maxTimeRestart =
       std::max(1e-9, static_cast<double>(runData.MAXTIME) * runData.restart);
 
-  for (int i = 0; i < sizePop; ++i) {
+  for (int i = 0; i < state.size_pop; ++i) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
         std::cout << "[DEBUG][MH] DE interrompido via SOLVER_SHOULD_STOP."
@@ -100,7 +110,8 @@ static bool EvolveGenerationDE(int sizePop, double Cr, double F,
       return false;
     }
 
-    TSol trial = GenerateTrialDE(i, sizePop, Cr, F, Pop, bestInd, solver);
+    TSol trial = GenerateTrialDE(i, state.size_pop, state.cr, state.f, Pop,
+                                 state.best_ind, solver);
 
     if (randomico(0, 1) < 0.05) {
       RVND(trial, solver, runData.strategy, RKorder);
@@ -109,8 +120,8 @@ static bool EvolveGenerationDE(int sizePop, double Cr, double F,
     if (trial.ofv <= Pop[i].ofv) {
       PopNew[i] = trial;
     } else {
-      double denom =
-          std::max(1e-9, 1000.0 - 1000.0 * (currentTime / maxTimeRestart));
+      const double denom = std::max(
+          1e-9, 1000.0 - 1000.0 * (state.current_time / maxTimeRestart));
       if (randomico(0, 1) < std::exp(-(trial.ofv - Pop[i].ofv) / denom)) {
         PopNew[i] = trial;
       } else {
@@ -118,20 +129,23 @@ static bool EvolveGenerationDE(int sizePop, double Cr, double F,
       }
     }
 
-    if (PopNew[i].ofv < bestOFcurrent) {
-      bestOFcurrent = PopNew[i].ofv;
+    if (PopNew[i].ofv < state.best_of_current) {
+      state.best_of_current = PopNew[i].ofv;
     }
 
-    if (PopNew[i].ofv < bestInd.ofv) {
-      delta = std::max(delta, ComputeDelta(bestInd.ofv, PopNew[i].ofv));
-      bestInd = PopNew[i];
-      bestGeneration = numGenerations;
-      improv = 1;
+    if (PopNew[i].ofv < state.best_ind.ofv) {
+      state.delta = std::max(state.delta,
+                             ComputeDelta(state.best_ind.ofv, PopNew[i].ofv));
+      state.best_ind = PopNew[i];
+      state.best_generation = state.num_generations;
+      state.improv = 1;
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] DE encontrou novo melhor individuo na geracao "
-                  << numGenerations << ": ofv=" << bestInd.ofv << std::endl;
+        std::cout
+            << "[DEBUG][MH] DE encontrou novo melhor individuo na geracao "
+            << state.num_generations << ": ofv=" << state.best_ind.ofv
+            << std::endl;
       }
-      UpdatePoolSolutions(bestInd, method, runData.debug,
+      UpdatePoolSolutions(state.best_ind, state.method, runData.debug,
                           runData.poolUpdateMethod);
     }
   }
@@ -252,13 +266,28 @@ void DE(const TRunData &runData, RkoSolver &solver) {
       }
     }
 
-    double bestOFcurrent = std::numeric_limits<double>::infinity();
+    DeGenerationState gen_state{
+        .size_pop = sizePop,
+        .cr = Cr,
+        .f = F,
+        .best_ind = bestInd,
+        .best_of_current = std::numeric_limits<double>::infinity(),
+        .best_generation = bestGeneration,
+        .num_generations = numGenerations,
+        .improv = improv,
+        .delta = delta,
+        .current_time = currentTime,
+        .method = method,
+    };
 
-    if (!EvolveGenerationDE(sizePop, Cr, F, Pop, PopNew, bestInd, bestOFcurrent,
-                            bestGeneration, numGenerations, improv, delta,
-                            currentTime, RKorder, solver, runData, method)) {
+    if (!EvolveGenerationDE(Pop, PopNew, gen_state, RKorder, solver, runData)) {
       break;
     }
+    bestInd = gen_state.best_ind;
+    const double bestOFcurrent = gen_state.best_of_current;
+    bestGeneration = gen_state.best_generation;
+    improv = gen_state.improv;
+    delta = gen_state.delta;
 
     // Deterministic condition to call Nelder-Mead
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);

@@ -4,8 +4,10 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <random>
+#include <ranges>
 #include <vector>
 
 #include "rkolib/core/method.hpp"
@@ -33,24 +35,25 @@ static void UpdateArchiveSize(std::vector<TSol> &T, int archive_size,
       CreateInitialSolutions(T[i], dim);
       solver.decodeSolution(T[i]);
     }
-    std::sort(T.begin(), T.end(), sortByFitness);
+    std::ranges::sort(T, sortByFitness);
   }
 }
 
 // -------------------------------------------------------------------------
 // Helper Function: ACO_calculate_weight
 // -------------------------------------------------------------------------
-static double ACO_calculate_weight(int archive_size, double q_param, int rank) {
-  double l_minus_1 = static_cast<double>(rank - 1);
-  double qk_product = q_param * archive_size;
+[[nodiscard]] static double ACO_calculate_weight(int archive_size,
+                                                 double q_param, int rank) {
+  const double l_minus_1 = static_cast<double>(rank - 1);
+  const double qk_product = q_param * archive_size;
 
   if (qk_product < std::numeric_limits<double>::epsilon()) {
     return (l_minus_1 == 0.0) ? 1.0 : 0.0;
   }
 
-  constexpr double kPi = 3.14159265358979323846;
-  double denominator = qk_product * std::sqrt(2.0 * kPi);
-  double exponent = -(l_minus_1 * l_minus_1) / (2.0 * qk_product * qk_product);
+  const double denominator = qk_product * std::sqrt(2.0 * std::numbers::pi);
+  const double exponent =
+      -(l_minus_1 * l_minus_1) / (2.0 * qk_product * qk_product);
   return (1.0 / denominator) * std::exp(exponent);
 }
 

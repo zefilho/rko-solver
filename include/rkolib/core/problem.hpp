@@ -1,6 +1,9 @@
 #pragma once
-#include "rkolib/core/data.hpp"
+
 #include <memory>
+
+#include "rkolib/core/data.hpp"
+#include "rkolib/core/exceptions.hpp"
 
 namespace rkolib::core {
 

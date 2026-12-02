@@ -1,56 +1,55 @@
 #pragma once
 
+#include <filesystem>
+#include <span>
+#include <string>
+#include <string_view>
+
 #include "rkolib/core/data.hpp"
 
 namespace rkolib::utils {
 
-    // Imprime o sumário no terminal
-    void WriteSolutionScreen(const std::vector<std::string>& algorithms, 
-                             const core::TSol& s, 
-                             double timeBest, 
-                             double timeTotal, 
-                             const std::string& instance, 
-                             int dimension, 
-                             const std::vector<core::TSol>& pool);
+/// @brief Aggregated summary of optimization runs for CSV persistence.
+struct RunResultSummary {
+  std::span<const std::string> algorithms;
+  double best_ofv = 0.0;
+  std::span<const double> real_objs{};
+  double avg_ofv = 0.0;
+  std::span<const double> all_ofvs{};
+  double best_time = 0.0;
+  double total_time = 0.0;
+  std::string_view instance;
+  std::filesystem::path out_dir = "results";
+};
 
-    // Salva o log detalhado da melhor solução (Random Keys incluídas)
-    void WriteSolution(const std::vector<std::string>& algorithms, 
-                       const core::TSol& s, 
-                       double timeBest, 
-                       double timeTotal, 
-                       const std::string& instance, 
-                       int dimension, 
-                       const std::string& outDir = "results");
+// Imprime o sumário no terminal
+void WriteSolutionScreen(std::span<const std::string> algorithms,
+                         const core::TSol &s, double time_best,
+                         double time_total, std::string_view instance,
+                         int dimension);
 
-    // Salva a linha de estatísticas consolidadas em CSV
-    void WriteResults(const std::vector<std::string>& algorithms, 
-                      double ofv, 
-                      double ofvAverage, 
-                      const std::vector<double>& ofvs, 
-                      double timeBest, 
-                      double timeTotal, 
-                      const std::string& instance, 
-                      const std::string& outDir = "results");
+// Salva o log detalhado da melhor solução (Random Keys incluídas)
+void WriteSolution(std::span<const std::string> algorithms, const core::TSol &s,
+                   double time_best, double time_total,
+                   std::string_view instance, int dimension,
+                   const std::filesystem::path &out_dir = "results");
 
-    void WriteMultiObjectiveResults(const std::vector<std::string>& algorithms, 
-                                double scalarOfv, 
-                                const std::vector<double>& realObjs, 
-                                double ofvAverage, 
-                                const std::vector<double>& ofvs, 
-                                double timeBest, double timeTotal, 
-                                const std::string& instance, 
-                                const std::string& outDir = "results");
+// Salva a linha de estatísticas consolidadas em CSV (Mono-objetivo)
+void WriteResults(const RunResultSummary &summary);
 
-    // Imprime o Pool de Soluções detalhado no terminal
-    void PrintPoolSolutions(const std::vector<core::TSol>& pool, int dimension);
+// Salva a linha de estatísticas consolidadas em CSV (Multi-objetivo)
+void WriteMultiObjectiveResults(const RunResultSummary &summary);
 
-    // Salva o Pool de Soluções detalhado em arquivo dedicado
-    void WritePoolSolutions(const std::vector<std::string>& algorithms,
-                            const std::vector<core::TSol>& pool,
-                            const std::string& instance,
-                            int dimension,
-                            const std::string& outDir = "results");
+// Imprime o Pool de Soluções detalhado no terminal
+void PrintPoolSolutions(std::span<const core::TSol> pool, int dimension);
 
-    void WriteConvergenceLog(const std::vector<core::ConvergencePoint>& history, const std::string& outDir = "results");
+// Salva o Pool de Soluções detalhado em arquivo dedicado
+void WritePoolSolutions(std::span<const std::string> algorithms,
+                        std::span<const core::TSol> pool,
+                        std::string_view instance, int dimension,
+                        const std::filesystem::path &out_dir = "results");
+
+void WriteConvergenceLog(std::span<const core::ConvergencePoint> history,
+                         const std::filesystem::path &out_dir = "results");
 
 } // namespace rkolib::utils
