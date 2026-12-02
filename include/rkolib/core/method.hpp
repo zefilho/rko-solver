@@ -1,53 +1,61 @@
 #pragma once
 
-#include "rkolib/core/data.hpp"
+#include <string_view>
+#include <vector>
+
 #include "rkolib/core/context.hpp"
+#include "rkolib/core/data.hpp"
 
 namespace rkolib {
-    class RkoSolver;
+class RkoSolver;
 }
 
 namespace rkolib::core {
 
-    // -----------------------------------------------------------------------------
-    // General Utilities
-    // -----------------------------------------------------------------------------
-    bool sortByFitness(const TSol &lhs, const TSol &rhs);
+// -----------------------------------------------------------------------------
+// General Utilities
+// -----------------------------------------------------------------------------
+[[nodiscard]] bool sortByFitness(const TSol &lhs, const TSol &rhs);
 
-    double randomico(double min, double max);
-    int irandomico(int min, int max);
-    double get_time_in_seconds();
+[[nodiscard]] double randomico(double min, double max);
+[[nodiscard]] int irandomico(int min, int max);
+[[nodiscard]] double get_time_in_seconds();
 
-    // -----------------------------------------------------------------------------
-    // Solution & Pool Management
-    // -----------------------------------------------------------------------------
-    void CreateInitialSolutions(TSol &s, const int n);
-    void CreatePoolSolutions(rkolib::RkoSolver &solver, const int sizePool);
-    void UpdatePoolSolutions(TSol s, const char* mh, const int debug, int updateMethod);
+// -----------------------------------------------------------------------------
+// Solution & Pool Management
+// -----------------------------------------------------------------------------
+void CreateInitialSolutions(TSol &s, int n);
+void CreatePoolSolutions(rkolib::RkoSolver &solver, int sizePool);
+void UpdatePoolSolutions(TSol s, std::string_view mh, int debug,
+                         int updateMethod);
 
-    // -----------------------------------------------------------------------------
-    // Local Searches & Metaheuristics Components
-    // -----------------------------------------------------------------------------
-    void ShakeSolution(TSol &s, float betaMin, float betaMax, const int n);
-    
-    TSol Blending(TSol &s1, TSol &s2, double factor, const int n);
-    
-    void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver);
+// -----------------------------------------------------------------------------
+// Local Searches & Metaheuristics Components
+// -----------------------------------------------------------------------------
+void ShakeSolution(TSol &s, float betaMin, float betaMax, int n);
 
-    void SwapLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy, std::vector<int> &RKorder);
-    void InvertLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy, std::vector<int> &RKorder);
-    void FareyLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy, std::vector<int> &RKorder);
-    
-    void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy, std::vector<int> &RKorder);
+[[nodiscard]] TSol Blending(TSol &s1, TSol &s2, double factor, int n);
 
-    // -----------------------------------------------------------------------------
-    // IO / Config
-    // -----------------------------------------------------------------------------
+void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver);
 
-    void readParameters(const std::string& method, int control, 
-                     std::vector<std::vector<double>> &parameters, int numPar);                 
+void SwapLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
+            std::vector<int> &RKorder);
+void InvertLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
+              std::vector<int> &RKorder);
+void FareyLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
+             std::vector<int> &RKorder);
 
-    void readParametersYaml(const char* method, int control, 
+void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
+          std::vector<int> &RKorder);
+
+// -----------------------------------------------------------------------------
+// IO / Config
+// -----------------------------------------------------------------------------
+void readParameters(std::string_view method, int control,
                     std::vector<std::vector<double>> &parameters, int numPar);
+
+void readParametersYaml(std::string_view method, int control,
+                        std::vector<std::vector<double>> &parameters,
+                        int numPar);
 
 } // namespace rkolib::core

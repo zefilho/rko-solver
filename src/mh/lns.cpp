@@ -80,32 +80,57 @@ static bool RepairSolution(TSol &sLine, int intensity,
   return true;
 }
 
+struct LnsConfig {
+  double alpha_lns = 0.0;
+  float beta_min = 0.0f;
+  float beta_max = 0.0f;
+  double tau_min_nm_sec = 0.0;
+  double tau_max_nm_sec = 0.0;
+  std::string_view method = "LNS";
+  std::span<const double> farey{};
+};
+
+struct LnsRunState {
+  double temperature = 0.0;
+  int improv = 0;
+  double delta = 0.0;
+  int st = 0;
+  int at = 0;
+  double epsilon = 0.0;
+  double lf = 0.0;
+  double df = 0.0;
+  float current_time = 0.0f;
+  double start_time_mh = 0.0;
+  double last_nm_time = 0.0;
+  std::vector<int> rk_order;
+};
+
 // -------------------------------------------------------------------------
 // Helper Function: AcceptLnsSolution
 // -------------------------------------------------------------------------
 static void AcceptLnsSolution(TSol &s, TSol &sBest, const TSol &sLineBest,
-                              double T, int &improv, double &delta,
-                              const double math_eps, const TRunData &runData,
-                              const char *method) {
-  double diff = sLineBest.ofv - s.ofv;
+                              const LnsConfig &cfg, LnsRunState &state,
+                              const TRunData &runData) {
+  const double diff = sLineBest.ofv - s.ofv;
   if (diff <= 0) {
     s = sLineBest;
 
     if (s.ofv < sBest.ofv) {
-      delta = std::max(delta, ComputeDelta(sBest.ofv, s.ofv));
+      state.delta = std::max(state.delta, ComputeDelta(sBest.ofv, s.ofv));
       sBest = s;
-      improv = 1;
+      state.improv = 1;
 
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] LNS encontrou nova melhor solucao: ofv=" 
+        std::cout << "[DEBUG][MH] LNS encontrou nova melhor solucao: ofv="
                   << sBest.ofv << std::endl;
       }
 
-      UpdatePoolSolutions(s, method, runData.debug, runData.poolUpdateMethod);
+      UpdatePoolSolutions(s, cfg.method, runData.debug,
+                          runData.poolUpdateMethod);
     }
   } else {
-    double x = randomico(0, 1);
-    if (x < std::exp(-diff / T)) {
+    const double x = randomico(0, 1);
+    if (x < std::exp(-diff / state.temperature)) {
       s = sLineBest;
     }
   }
@@ -114,81 +139,87 @@ static void AcceptLnsSolution(TSol &s, TSol &sBest, const TSol &sLineBest,
 // -------------------------------------------------------------------------
 // Helper Function: RunLnsCoolingCycle
 // -------------------------------------------------------------------------
-static bool RunLnsCoolingCycle(TSol &s, TSol &sBest, double &T, double alphaLNS,
-                               float betaMin, float betaMax,
-                               std::vector<int> &RKorder, const std::vector<double> &F,
-                               int &improv, double &delta, int &st, int &at,
-                               std::vector<TState> &S, double &epsilon, double lf,
-                               double df, float &currentTime, double start_timeMH,
-                               double &lastNM_time, double tauMinNM_sec, double tauMaxNM_sec,
-                               const double math_eps, RkoSolver &solver,
-                               const TRunData &runData, const char *method) {
-  while (T > 0.01 && currentTime < runData.MAXTIME * runData.restart) {
-    improv = 0;
+[[nodiscard]] static bool
+RunLnsCoolingCycle(TSol &s, TSol &sBest, LnsConfig &cfg, LnsRunState &state,
+                   std::vector<TState> &S, RkoSolver &solver,
+                   const TRunData &runData) {
+  const std::vector<double> F(cfg.farey.begin(), cfg.farey.end());
+  while (state.temperature > 0.01 &&
+         state.current_time < runData.MAXTIME * runData.restart) {
+    state.improv = 0;
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, (int)(runData.MAXTIME * runData.restart),
-                     currentTime, static_cast<float>(delta), 0.1);
-      delta = 0.0;
-      at = ChooseAction(S, st, epsilon);
+      SetQLParameter(state.epsilon, state.lf, state.df,
+                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     state.current_time, static_cast<float>(state.delta), 0.1);
+      state.delta = 0.0;
+      state.at = ChooseAction(S, state.st, state.epsilon);
 
-      if (at >= 0 && at < (int)S[st].Ai.size()) {
-        int iCurr = S[st].Ai[at];
-        betaMin = S[iCurr].par[0];
-        betaMax = S[iCurr].par[1];
-        alphaLNS = S[iCurr].par[3];
+      if (state.at >= 0 &&
+          state.at < static_cast<int>(S[state.st].Ai.size())) {
+        const int iCurr = S[state.st].Ai[state.at];
+        cfg.beta_min = static_cast<float>(S[iCurr].par[0]);
+        cfg.beta_max = static_cast<float>(S[iCurr].par[1]);
+        cfg.alpha_lns = S[iCurr].par[3];
       }
     }
 
     TSol sLine = s;
-    int intensity = irandomico((int)(betaMin * solver.getProblemDimension()),
-                               (int)(betaMax * solver.getProblemDimension()));
+    int intensity = irandomico(
+        static_cast<int>(cfg.beta_min * solver.getProblemDimension()),
+        static_cast<int>(cfg.beta_max * solver.getProblemDimension()));
     intensity = std::clamp(intensity, 1, solver.getProblemDimension());
 
-    std::shuffle(RKorder.begin(), RKorder.end(), SOLVER_RNG);
+    std::shuffle(state.rk_order.begin(), state.rk_order.end(), SOLVER_RNG);
 
-    if (!RepairSolution(sLine, intensity, RKorder, F, solver, runData)) {
+    if (!RepairSolution(sLine, intensity, state.rk_order, F, solver, runData)) {
       return false;
     }
 
-    AcceptLnsSolution(s, sBest, sLine, T, improv, delta, math_eps, runData, method);
+    AcceptLnsSolution(s, sBest, sLine, cfg, state, runData);
 
-    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    state.current_time =
+        static_cast<float>(get_time_in_seconds() - state.start_time_mh);
+    const double deltaT_NM = state.current_time - state.last_nm_time;
+    if ((state.improv && deltaT_NM >= cfg.tau_min_nm_sec) ||
+        (deltaT_NM >= cfg.tau_max_nm_sec)) {
       NelderMeadSearch(s, solver);
-      currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-      lastNM_time = currentTime;
+      state.current_time =
+          static_cast<float>(get_time_in_seconds() - state.start_time_mh);
+      state.last_nm_time = state.current_time;
 
       if (s.ofv < sBest.ofv) {
-        delta = std::max(delta, ComputeDelta(sBest.ofv, s.ofv));
+        state.delta = std::max(state.delta, ComputeDelta(sBest.ofv, s.ofv));
         sBest = s;
-        improv = 1;
+        state.improv = 1;
 
         if (runData.debug > 0) {
           std::cout << "[DEBUG][MH] LNS (LS) encontrou nova melhor solucao: ofv="
                     << sBest.ofv << std::endl;
         }
 
-        UpdatePoolSolutions(s, method, runData.debug, runData.poolUpdateMethod);
+        UpdatePoolSolutions(s, cfg.method, runData.debug,
+                            runData.poolUpdateMethod);
       }
     }
 
     if (runData.control == 1 && !S.empty()) {
       double R = 0.0;
-      if (improv) {
+      if (state.improv) {
         R = 1;
-        improv = 0;
+        state.improv = 0;
       } else {
-        R = (std::abs(s.ofv) > 1e-9) ? (sBest.ofv - s.ofv) / (std::abs(s.ofv) + 1e-9) : 0;
+        R = (std::abs(s.ofv) > 1e-9)
+                ? (sBest.ofv - s.ofv) / (std::abs(s.ofv) + 1e-9)
+                : 0;
       }
 
-      UpdateQValue(S, st, at, R, lf, df);
+      UpdateQValue(S, state.st, state.at, R, state.lf, state.df);
     }
 
-    T = T * alphaLNS;
+    state.temperature *= cfg.alpha_lns;
 
-    double end_timeMH = get_time_in_seconds();
-    currentTime = (float)(end_timeMH - start_timeMH);
+    const double end_timeMH = get_time_in_seconds();
+    state.current_time = static_cast<float>(end_timeMH - state.start_time_mh);
   }
   return true;
 }
@@ -199,7 +230,6 @@ static bool RunLnsCoolingCycle(TSol &s, TSol &sBest, double &T, double alphaLNS,
 void LNS(const TRunData &runData, RkoSolver &solver) {
   const char *method = "LNS";
   double T0 = 0;        // initial temperature
-  double T;             // current temperature
   double alphaLNS = 0;  // cool rate
   double betaMin = 0.0; // minimum perturbation
   double betaMax = 0.0; // maximum perturbation
@@ -226,7 +256,6 @@ void LNS(const TRunData &runData, RkoSolver &solver) {
   double lf = 0;
   double df = 0;
 
-  const double math_eps = 1e-9;
   double delta = 0.0;
   int st = 0;
   int at = 0;
@@ -272,24 +301,41 @@ void LNS(const TRunData &runData, RkoSolver &solver) {
   solver.decodeSolution(s);
   sBest = s;
 
-  double lastNM_time = 0.0;
-  const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
-  const double tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
+  LnsConfig cfg{
+      .alpha_lns = alphaLNS,
+      .beta_min = static_cast<float>(betaMin),
+      .beta_max = static_cast<float>(betaMax),
+      .tau_min_nm_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME,
+      .tau_max_nm_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME,
+      .method = method,
+      .farey = F,
+  };
+  LnsRunState state{
+      .temperature = T0,
+      .improv = improv,
+      .delta = delta,
+      .st = st,
+      .at = at,
+      .epsilon = epsilon,
+      .lf = lf,
+      .df = df,
+      .current_time = currentTime,
+      .start_time_mh = start_timeMH,
+      .last_nm_time = 0.0,
+      .rk_order = std::move(RKorder),
+  };
 
-  while (currentTime < runData.MAXTIME * runData.restart) {
-    T = (!reanneling) ? T0 : (T0 * 0.3);
+  while (state.current_time < runData.MAXTIME * runData.restart) {
+    state.temperature = (!reanneling) ? T0 : (T0 * 0.3);
 
-    if (!RunLnsCoolingCycle(s, sBest, T, alphaLNS, betaMin, betaMax, RKorder,
-                            F, improv, delta, st, at, S, epsilon, lf, df,
-                            currentTime, start_timeMH, lastNM_time,
-                            tauMinNM_sec, tauMaxNM_sec, math_eps, solver,
-                            runData, method)) {
+    if (!RunLnsCoolingCycle(s, sBest, cfg, state, S, solver, runData)) {
       break;
     }
 
     reanneling = 1;
   }
 
+  st = state.st;
   if (runData.control == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }

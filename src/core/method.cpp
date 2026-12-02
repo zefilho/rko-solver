@@ -1,7 +1,20 @@
 #include "rkolib/core/method.hpp"
-#include "rkolib/core/solver.hpp"
-#include <omp.h> // OpenMP
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <ranges>
+#include <span>
+#include <sstream>
+#include <stdexcept>
+
+#include <omp.h>
 #include <yaml-cpp/yaml.h>
+
+#include "rkolib/core/solver.hpp"
 
 namespace rkolib::core {
 
@@ -81,8 +94,8 @@ void CreatePoolSolutions(rkolib::RkoSolver &solver, const int sizePool) {
     }
 
     // sort SOLVER_POOL in increasing order of fitness
-    std::sort(SOLVER_POOL.begin(), SOLVER_POOL.begin() + actualSizePool,
-              sortByFitness);
+    std::ranges::sort(SOLVER_POOL.begin(), SOLVER_POOL.begin() + actualSizePool,
+                      sortByFitness);
 
     // verify if similar solutions exist in the SOLVER_POOL
     int clone = 0;
@@ -105,30 +118,34 @@ void CreatePoolSolutions(rkolib::RkoSolver &solver, const int sizePool) {
       for (int i = 0; i < actualSizePool; i++) {
         solver.decodeSolution(SOLVER_POOL[i]);
       }
-      std::sort(SOLVER_POOL.begin(), SOLVER_POOL.begin() + actualSizePool,
-                sortByFitness);
+      std::ranges::sort(SOLVER_POOL.begin(),
+                        SOLVER_POOL.begin() + actualSizePool, sortByFitness);
     }
   }
 }
 
 // Return a value between -1.0 and 1.0. The higher, the more similar the vectors are.
-inline double CosineSimilarity(const std::vector<double>& a, const std::vector<double>& b) {
-    double dot = 0.0, norm_a = 0.0, norm_b = 0.0;
-    
-    // Assuming a.size() == b.size() (same problem dimension)
-    for (size_t i = 0; i < a.size(); ++i) {
+[[nodiscard]] inline double CosineSimilarity(std::span<const double> a,
+                                             std::span<const double> b) {
+    double dot = 0.0;
+    double norm_a = 0.0;
+    double norm_b = 0.0;
+
+    // Both vectors share the same problem dimension.
+    const size_t len = std::min(a.size(), b.size());
+    for (size_t i = 0; i < len; ++i) {
         dot += a[i] * b[i];
         norm_a += a[i] * a[i];
         norm_b += b[i] * b[i];
     }
-    
+
     if (norm_a == 0.0 || norm_b == 0.0) return 0.0;
     return dot / (std::sqrt(norm_a) * std::sqrt(norm_b));
 }
 
 
 
-void UpdatePoolSolutions(core::TSol s, const char *mh, const int debug, int updateMethod) {
+void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int updateMethod) {
   #pragma omp critical(pool_lock)
   {
     int pool_size = static_cast<int>(SOLVER_POOL.size());
@@ -499,7 +516,8 @@ TSol Blending(TSol &s1, TSol &s2, double factor, const int n) {
 }
 
 void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
-  TSol x2, x3;
+  TSol x2;
+  TSol x3;
   int poolSize = 0;
 
   // =================================================================
@@ -507,11 +525,12 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
   // =================================================================
   #pragma omp critical(pool_lock)
   {
-    poolSize = (int)SOLVER_POOL.size();
-    
+    poolSize = static_cast<int>(SOLVER_POOL.size());
+
     // Só sorteia e faz a cópia se o pool for seguro
     if (poolSize >= 2) {
-      int k1, k2;
+      int k1 = 0;
+      int k2 = 0;
       do {
         k1 = irandomico(0, poolSize - 1);
         k2 = irandomico(0, poolSize - 1);
@@ -529,8 +548,8 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
   TSol x1Origem = x1;
   TSol xBest = x1;
 
-  bool improved = 0;
-  bool improvedX1 = 0; // Tracks if x1 was improved
+  bool improved = false;
+  bool improvedX1 = false; // Tracks if x1 was improved
 
   // Helper: Evaluates a candidate solution and updates xBest if necessary
   auto decodeAndUpdate = [&](TSol &candidate) {
@@ -605,7 +624,7 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
     decodeAndUpdate(x0);
 
     if (improved) {
-      improved = 0;
+      improved = false;
       iter_count = 0;
     } else {
       iter_count++;
@@ -620,7 +639,7 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
 
 void runFirstImprovement(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
                          rkolib::RkoSolver &solver,
-                         const std::vector<int> &RKorder, int limitI,
+                         std::span<const int> RKorder, int limitI,
                          int limitJ) {
   for (int i = 0; i < limitI; ++i) {
     for (int j = i + 1; j < limitJ; ++j) {
@@ -641,7 +660,7 @@ void runFirstImprovement(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
 
 void runBestImprovement(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
                         rkolib::RkoSolver &solver,
-                        const std::vector<int> &RKorder, int limitI, int n) {
+                        std::span<const int> RKorder, int limitI, int n) {
   bool improved = false;
   rkolib::core::TSol sCurrent = s;
 
@@ -776,18 +795,19 @@ void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
 
     double foCurrent = s.ofv;
 
-    std::uniform_int_distribution<size_t> dist(0, NSL.size() - 1);
+    std::uniform_int_distribution dist(size_t{0}, NSL.size() - 1);
     size_t pos = dist(SOLVER_RNG);
     auto k = static_cast<LS>(NSL[pos]);
 
+    using enum LS;
     switch (k) {
-    case LS::SWAP:
+    case SWAP:
       SwapLS(s, solver, strategy, RKorder);
       break;
-    case LS::INVERT:
+    case INVERT:
       InvertLS(s, solver, strategy, RKorder);
       break;
-    case LS::FAREY:
+    case FAREY:
       FareyLS(s, solver, strategy, RKorder);
       break;
     }
@@ -801,11 +821,11 @@ void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
   }
 }
 
-void readParameters(const std::string &method, int control,
+void readParameters(std::string_view method, int control,
                     std::vector<std::vector<double>> &parameters, int numPar) {
 #pragma omp critical
   {
-    std::string paramFile =
+    const std::filesystem::path paramFile =
         (control == 0) ? "config/param-offline.txt" : "config/param-online.txt";
 
     std::ifstream file(paramFile);
@@ -819,30 +839,29 @@ void readParameters(const std::string &method, int control,
       if (line == method) {
         for (int i = 0; i < numPar; i++) {
           if (std::getline(file, line)) {
-            // Remove characters: { } , = and spaces
             std::string cleaned;
             for (char c : line) {
               if (c != '{' && c != '}' && c != ',' && c != '=' && c != ' ') {
                 cleaned += c;
               } else if (!cleaned.empty() && cleaned.back() != ' ') {
-                cleaned += ' '; // Separates tokens with space
+                cleaned += ' ';
               }
             }
 
             std::istringstream iss(cleaned);
             std::string token;
             while (iss >> token) {
-              double aux = 0;
               try {
-                size_t pos;
-                aux = std::stod(token, &pos);
-                if (pos == token.size()) { // Complete conversion
-                  parameters[i].push_back(aux);
+                size_t pos = 0;
+                const double aux = std::stod(token, &pos);
+                if (pos == token.size()) {
+                  parameters[i].emplace_back(aux);
                 }
               } catch (const std::invalid_argument &) {
-                // Token is not a valid number, ignore
-              } catch (const std::out_of_range &) {
-                // Value out of double range, ignore
+                continue;
+              } catch (const std::out_of_range &e) {
+                std::cerr << "[Warning][readParameters] Out-of-range token '"
+                          << token << "': " << e.what() << "\n";
               }
             }
           }
@@ -852,77 +871,76 @@ void readParameters(const std::string &method, int control,
   }
 }
 
+namespace {
 
-void LoadYamlLogic(const std::string &paramFile, const char *method, int numPar,
+[[nodiscard]] YAML::Node
+LoadYamlWithFallback(const std::filesystem::path &param_file) {
+  if (std::filesystem::exists(param_file)) {
+    return YAML::LoadFile(param_file.string());
+  }
+
+  const std::string raw = param_file.string();
+  const std::filesystem::path alt_file =
+      (raw.rfind("../", 0) == 0) ? std::filesystem::path(raw.substr(3))
+                                 : (std::filesystem::path("..") / param_file);
+  return YAML::LoadFile(alt_file.string());
+}
+
+void LoadYamlLogic(const std::filesystem::path &paramFile,
+                   std::string_view method, int numPar,
                    std::vector<std::vector<double>> &parameters) {
   try {
-    YAML::Node config;
-    try {
-      config = YAML::LoadFile(paramFile);
-    } catch (const YAML::BadFile &) {
-      std::string altFile = paramFile;
-      if (altFile.rfind("../", 0) == 0) {
-        altFile = altFile.substr(3); // Remove "../"
-      } else {
-        altFile = "../" + altFile;
-      }
-      config = YAML::LoadFile(altFile);
-    }
+    const YAML::Node config = LoadYamlWithFallback(paramFile);
+    const std::string method_key(method);
 
-    // Guard Clause 1: Method does not exist
-    if (!config[method]) {
-      std::cerr << "Method '" << method << "' not found in " << paramFile
+    if (!config[method_key]) {
+      std::cerr << "Method '" << method_key << "' not found in " << paramFile
                 << std::endl;
-      return; // NOW ALLOWED (exits the auxiliary function, not the critical
-              // block directly)
+      return;
     }
 
-    const YAML::Node &methodNode = config[method];
+    const YAML::Node &methodNode = config[method_key];
 
-    // Guard Clause 2: Invalid format
     if (!methodNode.IsSequence()) {
-      std::cerr << "Invalid format for method: " << method
+      std::cerr << "Invalid format for method: " << method_key
                 << " (expected a list of lists)." << std::endl;
       return;
     }
 
-    // Filling logic
-    int limit = std::min(numPar, static_cast<int>(methodNode.size()));
-
+    const int limit = std::min(numPar, static_cast<int>(methodNode.size()));
     for (int i = 0; i < limit; i++) {
-      if (!methodNode[i].IsSequence())
+      if (!methodNode[i].IsSequence()) {
         continue;
+      }
 
       for (const auto &val : methodNode[i]) {
-        parameters[i].push_back(val.as<double>());
+        parameters[i].emplace_back(val.as<double>());
       }
     }
 
-  } catch (const YAML::BadFile &e) {
+  } catch (const YAML::BadFile &) {
     std::cerr << "Error opening YAML file: " << paramFile << std::endl;
-    exit(1); // Exit is allowed because it kills the entire process
+    std::exit(1);
   } catch (const YAML::ParserException &e) {
     std::cerr << "Syntax error in YAML: " << e.what() << std::endl;
-    exit(1);
+    std::exit(1);
   } catch (const std::exception &e) {
     std::cerr << "Unknown error: " << e.what() << std::endl;
-    exit(1);
+    std::exit(1);
   }
 }
 
-void readParametersYaml(const char *method, int control,
+} // namespace
+
+void readParametersYaml(std::string_view method, int control,
                         std::vector<std::vector<double>> &parameters,
                         int numPar) {
-  // Define o nome do arquivo fora da área crítica (operação leve)
-  std::string paramFile = (control == 0) ? "config/yaml/param-offline.yaml"
-                                         : "config/yaml/param-online.yaml";
+  const std::filesystem::path paramFile =
+      (control == 0) ? "config/yaml/param-offline.yaml"
+                     : "config/yaml/param-online.yaml";
 
 #pragma omp critical
-  {
-    // Calls the logic. If it returns, it goes back to this line,
-    // reaches the closing brace '}' and releases the Lock correctly.
-    LoadYamlLogic(paramFile, method, numPar, parameters);
-  }
+  { LoadYamlLogic(paramFile, method, numPar, parameters); }
 }
 
 

@@ -158,16 +158,29 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
   solver.decodeSolution(s);
 }
 
+struct GraspStepState {
+  float h = 0.0f;
+  float alpha_grasp = 0.1f;
+  int iter = 0;
+  int improv = 0;
+  double delta = 0.0;
+  float current_time = 0.0f;
+  double start_time_mh = 0.0;
+  double last_nm_time = 0.0;
+  double tau_min_nm_sec = 0.0;
+  double tau_max_nm_sec = 0.0;
+  std::string_view method = "GRASP";
+  std::vector<int> rk_order;
+  TSol s_line_best;
+};
+
 // -------------------------------------------------------------------------
 // Helper Function: GraspInnerStep
 // -------------------------------------------------------------------------
-static bool GraspInnerStep(TSol &s, TSol &sBest, float &h, float alphaGrasp,
-                           int &iter, int &improv, double &delta,
-                           float &currentTime, double start_timeMH,
-                           double &lastNM_time, double tauMinNM_sec,
-                           double tauMaxNM_sec, std::vector<int> &RKorder,
-                           RkoSolver &solver, const TRunData &runData,
-                           const char *method, TSol &sLineBest) {
+[[nodiscard]] static bool GraspInnerStep(TSol &s, TSol &sBest,
+                                         GraspStepState &step,
+                                         RkoSolver &solver,
+                                         const TRunData &runData) {
   if (SOLVER_SHOULD_STOP) {
     if (runData.debug > 0) {
       std::cout << "[DEBUG][MH] GRASP interrompido via SOLVER_SHOULD_STOP."
@@ -176,62 +189,69 @@ static bool GraspInnerStep(TSol &s, TSol &sBest, float &h, float alphaGrasp,
     return false;
   }
 
-  iter++;
+  step.iter++;
 
   TSol sLine = s;
-  ConstrutiveGreedyRandomized(sLine, h, alphaGrasp, solver);
+  ConstrutiveGreedyRandomized(sLine, step.h, step.alpha_grasp, solver);
 
-  sLineBest = sLine;
-  RVND(sLineBest, solver, runData.strategy, RKorder);
+  step.s_line_best = sLine;
+  RVND(step.s_line_best, solver, runData.strategy, step.rk_order);
 
-  if (sLineBest.ofv < sBest.ofv) {
-    delta = std::max(delta, ComputeDelta(sBest.ofv, sLineBest.ofv));
-    sBest = sLineBest;
-    improv = 1;
+  if (step.s_line_best.ofv < sBest.ofv) {
+    step.delta =
+        std::max(step.delta, ComputeDelta(sBest.ofv, step.s_line_best.ofv));
+    sBest = step.s_line_best;
+    step.improv = 1;
 
     if (runData.debug > 0) {
-      std::cout << "[DEBUG][MH] GRASP encontrou nova melhor solucao na iteracao "
-                << iter << ": ofv=" << sBest.ofv << std::endl;
+      std::cout
+          << "[DEBUG][MH] GRASP encontrou nova melhor solucao na iteracao "
+          << step.iter << ": ofv=" << sBest.ofv << std::endl;
     }
-    UpdatePoolSolutions(sLineBest, method, runData.debug,
+    UpdatePoolSolutions(step.s_line_best, step.method, runData.debug,
                         runData.poolUpdateMethod);
   } else {
-    h = h / 2.0f;
+    step.h /= 2.0f;
   }
 
-  if (sLineBest.ofv < s.ofv) {
-    s = sLineBest;
+  if (step.s_line_best.ofv < s.ofv) {
+    s = step.s_line_best;
   } else {
-    double T = 100.0 * (1.0 - currentTime / (runData.MAXTIME * runData.restart));
+    const double T =
+        100.0 * (1.0 - step.current_time / (runData.MAXTIME * runData.restart));
     if (T > 0.0 &&
-        randomico(0.0, 1.0) < std::exp(-(sLineBest.ofv - s.ofv) / T)) {
-      s = sLineBest;
+        randomico(0.0, 1.0) < std::exp(-(step.s_line_best.ofv - s.ofv) / T)) {
+      s = step.s_line_best;
     }
   }
 
-  currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-  double deltaT_NM = currentTime - lastNM_time;
-  if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+  step.current_time =
+      static_cast<float>(get_time_in_seconds() - step.start_time_mh);
+  const double deltaT_NM = step.current_time - step.last_nm_time;
+  if ((step.improv && deltaT_NM >= step.tau_min_nm_sec) ||
+      (deltaT_NM >= step.tau_max_nm_sec)) {
     NelderMeadSearch(s, solver);
-    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    lastNM_time = currentTime;
+    step.current_time =
+        static_cast<float>(get_time_in_seconds() - step.start_time_mh);
+    step.last_nm_time = step.current_time;
 
     if (s.ofv < sBest.ofv) {
-      delta = std::max(delta, ComputeDelta(sBest.ofv, s.ofv));
+      step.delta = std::max(step.delta, ComputeDelta(sBest.ofv, s.ofv));
       sBest = s;
-      improv = 1;
+      step.improv = 1;
 
       if (runData.debug > 0) {
         std::cout
             << "[DEBUG][MH] GRASP (LS) encontrou nova melhor solucao na iteracao "
-            << iter << ": ofv=" << sBest.ofv << std::endl;
+            << step.iter << ": ofv=" << sBest.ofv << std::endl;
       }
     }
   }
 
-  UpdatePoolSolutions(s, method, runData.debug, runData.poolUpdateMethod);
+  UpdatePoolSolutions(s, step.method, runData.debug, runData.poolUpdateMethod);
 
-  currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
+  step.current_time =
+      static_cast<float>(get_time_in_seconds() - step.start_time_mh);
   return true;
 }
 
@@ -245,7 +265,6 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
   TSol sBest;
 
   float currentTime = 0.0f;
-  int improv = 0;
 
   double start_timeMH = get_time_in_seconds();
   double end_timeMH = get_time_in_seconds();
@@ -255,7 +274,6 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
   std::iota(RKorder.begin(), RKorder.end(), 0);
 
   float alphaGrasp = 0.1f;
-  float h = 0.0f;
   float hs = 0.125f;
   float he = 0.00098f;
 
@@ -308,22 +326,32 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
   sBest = s;
   sLineBest = s;
 
-  int iter = 0;
-  double lastNM_time = 0.0;
-  const double tauMinNM_sec =
-      static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
-  const double tauMaxNM_sec =
-      static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
+  GraspStepState step{
+      .h = hs,
+      .alpha_grasp = alphaGrasp,
+      .iter = 0,
+      .improv = 0,
+      .delta = delta,
+      .current_time = currentTime,
+      .start_time_mh = start_timeMH,
+      .last_nm_time = 0.0,
+      .tau_min_nm_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME,
+      .tau_max_nm_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME,
+      .method = method,
+      .rk_order = std::move(RKorder),
+      .s_line_best = s,
+  };
 
-  while (currentTime < runData.MAXTIME * runData.restart &&
+  while (step.current_time < runData.MAXTIME * runData.restart &&
          !SOLVER_SHOULD_STOP) {
-    improv = 0;
+    step.improv = 0;
 
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
                      static_cast<int>(runData.MAXTIME * runData.restart),
-                     currentTime, static_cast<float>(delta), epsilon_min);
-      delta = 0.0;
+                     step.current_time, static_cast<float>(step.delta),
+                     epsilon_min);
+      step.delta = 0.0;
       at = ChooseAction(S, st, epsilon);
 
       if (at >= 0 && at < static_cast<int>(S[st].Ai.size())) {
@@ -338,19 +366,17 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
       std::swap(hs, he);
     }
 
-    h = hs;
+    step.h = hs;
+    step.alpha_grasp = alphaGrasp;
     bool stopped = false;
-    while (h >= he && h > 1e-9f &&
-           currentTime < runData.MAXTIME * runData.restart &&
+    while (step.h >= he && step.h > 1e-9f &&
+           step.current_time < runData.MAXTIME * runData.restart &&
            !SOLVER_SHOULD_STOP) {
       if (runData.control == 0) {
-        alphaGrasp = static_cast<float>(randomico(0.1, 0.9));
+        step.alpha_grasp = static_cast<float>(randomico(0.1, 0.9));
       }
 
-      if (!GraspInnerStep(s, sBest, h, alphaGrasp, iter, improv, delta,
-                          currentTime, start_timeMH, lastNM_time, tauMinNM_sec,
-                          tauMaxNM_sec, RKorder, solver, runData, method,
-                          sLineBest)) {
+      if (!GraspInnerStep(s, sBest, step, solver, runData)) {
         stopped = true;
         break;
       }
@@ -360,12 +386,12 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
     }
 
     if (runData.control == 1 && !S.empty()) {
-      R = improv ? 1.0 : 0.0;
+      R = step.improv ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
 
     end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    step.current_time = static_cast<float>(end_timeMH - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {
@@ -373,7 +399,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
   }
 
   if (runData.debug > 0) {
-    std::cout << "[DEBUG][MH] GRASP finalizado. Iteracoes=" << iter
+    std::cout << "[DEBUG][MH] GRASP finalizado. Iteracoes=" << step.iter
               << ", Melhor OFV=" << sBest.ofv << std::endl;
   }
 }

@@ -84,52 +84,65 @@ static void CrossAndMutatePair(TSol &child1, TSol &child2,
   solver.decodeSolution(child2);
 }
 
+struct GaGenerationState {
+  int size_pop = 0;
+  float prob_cros = 0.0f;
+  float prob_mut = 0.0f;
+  TSol best_ind;
+  double best_of_current = INFINITY;
+  int best_generation = 0;
+  int num_generations = 0;
+  int improv = 0;
+  double delta = 0.0;
+  std::string_view method = "GA";
+};
+
 // -------------------------------------------------------------------------
 // Helper Function: EvaluateOffspring
 // -------------------------------------------------------------------------
-static void EvaluateOffspring(TSol &child, TSol &bestInd, double &bestOFcurrent,
-                              int &bestGeneration, int numGenerations,
-                              int &improv, double &delta, const char *method,
+static void EvaluateOffspring(TSol &child, GaGenerationState &state,
                               const TRunData &runData) {
-  if (child.ofv < bestInd.ofv) {
-    delta = std::max(delta, ComputeDelta(bestInd.ofv, child.ofv));
-    bestInd = child;
-    bestGeneration = numGenerations;
-    improv = 1;
+  if (child.ofv < state.best_ind.ofv) {
+    state.delta =
+        std::max(state.delta, ComputeDelta(state.best_ind.ofv, child.ofv));
+    state.best_ind = child;
+    state.best_generation = state.num_generations;
+    state.improv = 1;
     if (runData.debug > 0) {
-      std::cout << "[DEBUG][MH] GA encontrou novo melhor individuo na geracao " 
-                << numGenerations << ": ofv=" << bestInd.ofv << std::endl;
+      std::cout << "[DEBUG][MH] GA encontrou novo melhor individuo na geracao "
+                << state.num_generations << ": ofv=" << state.best_ind.ofv
+                << std::endl;
     }
-    UpdatePoolSolutions(bestInd, method, runData.debug, runData.poolUpdateMethod);
+    UpdatePoolSolutions(state.best_ind, state.method, runData.debug,
+                        runData.poolUpdateMethod);
   }
 
-  if (child.ofv < bestOFcurrent) {
-    bestOFcurrent = child.ofv;
+  if (child.ofv < state.best_of_current) {
+    state.best_of_current = child.ofv;
   }
 }
+
 // -------------------------------------------------------------------------
 // Helper Function: ReproduceGeneration
 // -------------------------------------------------------------------------
-static bool ReproduceGeneration(int sizePop, std::vector<TSol> &PopNew,
-                                const std::vector<TSol> &PopInter, TSol &bestInd,
-                                double &bestOFcurrent, int &bestGeneration,
-                                int numGenerations, int &improv, double &delta,
-                                float probCros, float probMut, RkoSolver &solver,
-                                const TRunData &runData, const char *method) {
-  for (int i = 0; i < sizePop - 1; i += 2) {
+[[nodiscard]] static bool
+ReproduceGeneration(std::vector<TSol> &PopNew,
+                    const std::vector<TSol> &PopInter,
+                    GaGenerationState &state, RkoSolver &solver,
+                    const TRunData &runData) {
+  for (int i = 0; i < state.size_pop - 1; i += 2) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
-        std::cout << "[DEBUG][MH] GA interrompido via SOLVER_SHOULD_STOP." << std::endl;
+        std::cout << "[DEBUG][MH] GA interrompido via SOLVER_SHOULD_STOP."
+                  << std::endl;
       }
       return false;
     }
 
     CrossAndMutatePair(PopNew[i], PopNew[i + 1], PopInter[i], PopInter[i + 1],
-                       probCros, probMut, solver);
-    EvaluateOffspring(PopNew[i], bestInd, bestOFcurrent, bestGeneration,
-                      numGenerations, improv, delta, method, runData);
-    EvaluateOffspring(PopNew[i + 1], bestInd, bestOFcurrent, bestGeneration,
-                      numGenerations, improv, delta, method, runData);
+                       state.prob_cros, state.prob_mut, solver);
+    EvaluateOffspring(PopNew[i], state, runData);
+    EvaluateOffspring(PopNew[i + 1], state, runData);
   }
   return true;
 }
@@ -268,13 +281,27 @@ void GA(const TRunData &runData, RkoSolver &solver) {
     // -----------------------------------------------------------------
     // Crossover & Mutation
     // -----------------------------------------------------------------
-    double bestOFcurrent = INFINITY;
+    GaGenerationState gen_state{
+        .size_pop = sizePop,
+        .prob_cros = probCros,
+        .prob_mut = probMut,
+        .best_ind = bestInd,
+        .best_of_current = INFINITY,
+        .best_generation = bestGeneration,
+        .num_generations = numGenerations,
+        .improv = improv,
+        .delta = delta,
+        .method = method,
+    };
 
-    if (!ReproduceGeneration(sizePop, PopNew, PopInter, bestInd, bestOFcurrent,
-                            bestGeneration, numGenerations, improv, delta, probCros,
-                            probMut, solver, runData, method)) {
+    if (!ReproduceGeneration(PopNew, PopInter, gen_state, solver, runData)) {
       break;
     }
+    bestInd = gen_state.best_ind;
+    const double bestOFcurrent = gen_state.best_of_current;
+    bestGeneration = gen_state.best_generation;
+    improv = gen_state.improv;
+    delta = gen_state.delta;
 
     // replace the population with offspring
     Pop = PopNew;

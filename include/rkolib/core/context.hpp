@@ -5,14 +5,16 @@
 
 #pragma once
 
-#include "rkolib/core/data.hpp"
-#include "rkolib/core/scalarizer.hpp" // Para IScalarizer
 #include <algorithm>
 #include <atomic>
 #include <omp.h>
 #include <random>
-#include <stdexcept>
+#include <ranges>
 #include <vector>
+
+#include "rkolib/core/data.hpp"
+#include "rkolib/core/exceptions.hpp"
+#include "rkolib/core/scalarizer.hpp" // Para IScalarizer
 
 namespace rkolib {
 namespace core {
@@ -75,16 +77,18 @@ public:
   std::atomic<bool> &getStopFlag() { return stopExecution_; }
 
   std::vector<TSol> &getPool() { return pool_; }
-  const std::vector<TSol> &getPool() const { return pool_; }
+  [[nodiscard]] const std::vector<TSol> &getPool() const { return pool_; }
 
   void resetStopFlag() { stopExecution_.store(false, std::memory_order_relaxed); }
 
   void signalStop() { stopExecution_.store(true, std::memory_order_relaxed); }
 
-  bool shouldStop() const { return stopExecution_.load(std::memory_order_relaxed); }
+  [[nodiscard]] bool shouldStop() const {
+    return stopExecution_.load(std::memory_order_relaxed);
+  }
 
   void setRunStartTime(double t) { runStartTime_ = t; }
-  double getRunStartTime() const { return runStartTime_; }
+  [[nodiscard]] double getRunStartTime() const { return runStartTime_; }
 
   // -------------------------------------------------------------------------
   // POOL MANAGEMENT & MULTI-OBJECTIVE RESCALARIZATION
@@ -99,8 +103,7 @@ public:
 
   // Ordena o Pool garantindo o invariante: pool_[0] é sempre a melhor solução (menor ofv)
   void sortPool() {
-    std::sort(pool_.begin(), pool_.end(),
-              [](const TSol &a, const TSol &b) { return a.ofv < b.ofv; });
+    std::ranges::sort(pool_, {}, &TSol::ofv);
   }
 
   // Re-avalia todo o Pool com o novo Ideal/Nadir sem re-executar o Decoder
@@ -121,19 +124,19 @@ public:
     sortPool();
   }
 
-  TSol getBestSolution() const {
+  [[nodiscard]] TSol getBestSolution() const {
     if (pool_.empty()) {
-      throw std::runtime_error("Pool vazio!");
+      throw PoolException("Elite solution pool is empty.");
     }
     return pool_[0];
   }
 
 private:
-  SolverContext() : stopExecution_(false) {}
+  SolverContext() = default;
   ~SolverContext() = default;
 
   std::vector<PaddedRng> rngs_;
-  std::atomic<bool> stopExecution_;
+  std::atomic<bool> stopExecution_{false};
   std::vector<TSol> pool_;
   double runStartTime_ = 0.0;
 };

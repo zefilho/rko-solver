@@ -22,11 +22,19 @@ struct TTabuMove {
   int expiration;
 };
 
+struct TsNeighborhoodState {
+  TSol best_viz;
+  int best_i = -1;
+  int best_j = -1;
+  float neighborhood_size = 0.5f;
+  int iteration = 0;
+};
+
 // -------------------------------------------------------------------------
 // Helper Function: IsMoveTabu
 // -------------------------------------------------------------------------
-static bool IsMoveTabu(const std::vector<TTabuMove> &tabuList, int i, int j,
-                       int iteration) {
+[[nodiscard]] static bool IsMoveTabu(const std::vector<TTabuMove> &tabuList,
+                                     int i, int j, int iteration) {
   for (const auto &t : tabuList) {
     if (((t.i == i && t.j == j) || (t.i == j && t.j == i)) &&
         iteration < t.expiration) {
@@ -39,18 +47,18 @@ static bool IsMoveTabu(const std::vector<TTabuMove> &tabuList, int i, int j,
 // -------------------------------------------------------------------------
 // Helper Function: ExploreNeighborhoodTS
 // -------------------------------------------------------------------------
-static bool ExploreNeighborhoodTS(const TSol &s, const TSol &sBest,
-                                  TSol &sBestViz, int &bestI, int &bestJ,
-                                  float neighborhoodSize, int iteration,
-                                  const std::vector<TTabuMove> &tabuList,
-                                  RkoSolver &solver, const TRunData &runData) {
-  int dim = solver.getProblemDimension();
-  sBestViz.ofv = std::numeric_limits<double>::infinity();
-  bestI = -1;
-  bestJ = -1;
+[[nodiscard]] static bool
+ExploreNeighborhoodTS(const TSol &s, const TSol &sBest,
+                      TsNeighborhoodState &nb,
+                      const std::vector<TTabuMove> &tabuList,
+                      RkoSolver &solver, const TRunData &runData) {
+  const int dim = solver.getProblemDimension();
+  nb.best_viz.ofv = std::numeric_limits<double>::infinity();
+  nb.best_i = -1;
+  nb.best_j = -1;
 
-  int maxSamples =
-      static_cast<int>(static_cast<double>(dim) * dim * neighborhoodSize);
+  const int maxSamples = static_cast<int>(
+      static_cast<double>(dim) * dim * nb.neighborhood_size);
   for (int k = 0; k < maxSamples; k++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
@@ -61,7 +69,7 @@ static bool ExploreNeighborhoodTS(const TSol &s, const TSol &sBest,
     }
 
     TSol sViz = s;
-    int i = irandomico(0, dim - 1);
+    const int i = irandomico(0, dim - 1);
     int j = irandomico(0, dim - 1);
     while (i == j && dim > 1) {
       j = irandomico(0, dim - 1);
@@ -70,17 +78,17 @@ static bool ExploreNeighborhoodTS(const TSol &s, const TSol &sBest,
     std::swap(sViz.rk[i], sViz.rk[j]);
     solver.decodeSolution(sViz);
 
-    bool isTabu = IsMoveTabu(tabuList, i, j, iteration);
+    bool isTabu = IsMoveTabu(tabuList, i, j, nb.iteration);
 
     // Aspiration criterion
     if (sViz.ofv < sBest.ofv) {
       isTabu = false;
     }
 
-    if (!isTabu && sViz.ofv < sBestViz.ofv) {
-      sBestViz = sViz;
-      bestI = i;
-      bestJ = j;
+    if (!isTabu && sViz.ofv < nb.best_viz.ofv) {
+      nb.best_viz = sViz;
+      nb.best_i = i;
+      nb.best_j = j;
     }
   }
   return true;
@@ -202,27 +210,27 @@ void TS(const TRunData &runData, RkoSolver &solver) {
     }
 
     // Generate neighborhood
-    int bestI = -1;
-    int bestJ = -1;
-    if (!ExploreNeighborhoodTS(s, sBest, sBestViz, bestI, bestJ,
-                               neighborhoodSize, iteration, tabuList, solver,
-                               runData)) {
+    TsNeighborhoodState nb{
+        .best_viz = sBestViz,
+        .best_i = -1,
+        .best_j = -1,
+        .neighborhood_size = neighborhoodSize,
+        .iteration = iteration,
+    };
+    if (!ExploreNeighborhoodTS(s, sBest, nb, tabuList, solver, runData)) {
       break;
     }
+    sBestViz = nb.best_viz;
 
     // Apply best move
-    if (bestI != -1) {
+    if (nb.best_i != -1) {
       s = sBestViz;
 
-      TTabuMove move{bestI, bestJ, iteration + tabuTenure};
-      tabuList.push_back(move);
-
-      tabuList.erase(
-          std::remove_if(tabuList.begin(), tabuList.end(),
-                         [iteration](const TTabuMove &m) {
-                           return iteration >= m.expiration;
-                         }),
-          tabuList.end());
+      tabuList.emplace_back(TTabuMove{nb.best_i, nb.best_j,
+                                      iteration + tabuTenure});
+      std::erase_if(tabuList, [iteration](const TTabuMove &m) {
+        return iteration >= m.expiration;
+      });
 
       if (s.ofv < sBest.ofv) {
         delta = std::max(delta, ComputeDelta(sBest.ofv, s.ofv));
