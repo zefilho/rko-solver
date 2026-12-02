@@ -56,7 +56,7 @@ CalculateTotalStates(const std::vector<std::vector<double>> &parameters,
     return 0;
   }
 
-  int total = static_cast<int>(parameters[0].size());
+  auto total = static_cast<int>(parameters[0].size());
   for (int i = 1; i < num_par; ++i) {
     total *= static_cast<int>(parameters[i].size());
   }
@@ -125,7 +125,7 @@ void BuildStateConnections(std::vector<TState> &S,
     targets.emplace_back(i);
 
     for (int j = 0; j < num_par; ++j) {
-      const int size = static_cast<int>(parameters[j].size());
+      const auto size = static_cast<int>(parameters[j].size());
       const int idx = (i / stride[j]) % size;
 
       if (idx > 0) {
@@ -213,6 +213,51 @@ bool SaveQTable(const std::vector<TState> &S, int st, std::string_view method,
   return success;
 }
 
+[[nodiscard]] static bool ReadQTableState(std::istream &in,
+                                          size_t expected_idx,
+                                          const TState &state,
+                                          std::vector<double> &qa_out) {
+  std::string tag;
+  if (size_t state_idx = 0;
+      !(in >> tag >> state_idx) || tag != "S" || state_idx != expected_idx) {
+    return false;
+  }
+
+  for (const double expected_par : state.par) {
+    if (double p_val = 0.0;
+        !(in >> p_val) || std::fabs(p_val - expected_par) > 1e-6) {
+      return false;
+    }
+  }
+
+  size_t num_actions = 0;
+  if (!(in >> tag >> num_actions) || tag != "A" ||
+      num_actions != state.Ai.size()) {
+    return false;
+  }
+
+  qa_out.resize(num_actions, 0.0);
+  for (size_t k = 0; k < num_actions; ++k) {
+    if (std::string pair_token;
+        !(in >> pair_token) ||
+        !ParseActionQPair(pair_token, state.Ai[k], qa_out[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] static bool
+ParseQTableBody(std::istream &in, const std::vector<TState> &S,
+                std::vector<std::vector<double>> &loaded_qa) {
+  for (size_t i = 0; i < S.size(); ++i) {
+    if (!ReadQTableState(in, i, S[i], loaded_qa[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool LoadQTable(std::vector<TState> &S, std::string_view method,
                 const fs::path &out_dir) {
   if (S.empty() || S[0].par.empty()) {
@@ -245,45 +290,7 @@ bool LoadQTable(std::vector<TState> &S, std::string_view method,
       if (header_ok && file_num_states == S.size() &&
           file_num_par == S[0].par.size()) {
         std::vector<std::vector<double>> loaded_qa(S.size());
-        bool valid = true;
-
-        for (size_t i = 0; i < S.size() && valid; ++i) {
-          if (size_t state_idx = 0;
-              !(in >> tag >> state_idx) || tag != "S" || state_idx != i) {
-            valid = false;
-            break;
-          }
-
-          for (size_t j = 0; j < file_num_par; ++j) {
-            if (double p_val = 0.0;
-                !(in >> p_val) || std::fabs(p_val - S[i].par[j]) > 1e-6) {
-              valid = false;
-              break;
-            }
-          }
-          if (!valid) {
-            break;
-          }
-
-          size_t num_actions = 0;
-          if (!(in >> tag >> num_actions) || tag != "A" ||
-              num_actions != S[i].Ai.size()) {
-            valid = false;
-            break;
-          }
-
-          loaded_qa[i].resize(num_actions, 0.0);
-          for (size_t k = 0; k < num_actions; ++k) {
-            if (std::string pair_token;
-                !(in >> pair_token) ||
-                !ParseActionQPair(pair_token, S[i].Ai[k], loaded_qa[i][k])) {
-              valid = false;
-              break;
-            }
-          }
-        }
-
-        if (valid) {
+        if (ParseQTableBody(in, S, loaded_qa)) {
           for (size_t i = 0; i < S.size(); ++i) {
             S[i].Qa = std::move(loaded_qa[i]);
             UpdateMaxQ(S, static_cast<int>(i));

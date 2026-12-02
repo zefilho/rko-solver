@@ -66,6 +66,52 @@ static void LineSearch(TSol s, float h, int i, double &bestZ, double &bestF,
   }
 }
 
+struct GraspRclBuffers {
+  std::vector<double> z;
+  std::vector<double> g;
+  std::vector<int> rcl;
+
+  explicit GraspRclBuffers(int n)
+      : z(n), g(n, std::numeric_limits<double>::infinity()) {}
+};
+
+// -------------------------------------------------------------------------
+// Helper Function: BuildGraspRcl (Internal)
+// -------------------------------------------------------------------------
+static void BuildGraspRcl(const TSol &s, float h, float alpha,
+                          const std::vector<int> &chosenRK,
+                          GraspRclBuffers &buf, RkoSolver &solver) {
+  buf.rcl.clear();
+  std::ranges::fill(buf.z, 0.0);
+  std::ranges::fill(buf.g, std::numeric_limits<double>::infinity());
+
+  double minG = std::numeric_limits<double>::infinity();
+  double maxG = -std::numeric_limits<double>::infinity();
+
+  for (const int i : chosenRK) {
+    TSol sAux = s;
+    LineSearch(sAux, h, i, buf.z[i], buf.g[i], solver);
+
+    if (buf.g[i] < minG) {
+      minG = buf.g[i];
+    }
+    if (buf.g[i] > maxG && buf.g[i] < std::numeric_limits<double>::infinity()) {
+      maxG = buf.g[i];
+    }
+  }
+
+  if (minG == std::numeric_limits<double>::infinity()) {
+    return;
+  }
+
+  const double threshold = std::lerp(minG, maxG, static_cast<double>(alpha));
+  for (const int i : chosenRK) {
+    if (buf.g[i] <= threshold) {
+      buf.rcl.push_back(i);
+    }
+  }
+}
+
 // -------------------------------------------------------------------------
 // Helper Function: ConstrutiveGreedyRandomized (Internal)
 // -------------------------------------------------------------------------
@@ -74,9 +120,7 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
   int n = solver.getProblemDimension();
   std::vector<int> UnFixed(n);
   std::vector<int> chosenRK;
-  std::vector<int> RCL;
-  std::vector<double> z(n);
-  std::vector<double> g(n, std::numeric_limits<double>::infinity());
+  GraspRclBuffers buf(n);
 
   double betaMin = 0.3;
   double betaMax = 0.7;
@@ -98,10 +142,7 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
       return;
     }
 
-    double minG = std::numeric_limits<double>::infinity();
-    double maxG = -std::numeric_limits<double>::infinity();
-
-    int kMax = static_cast<int>(UnFixed.size() * 0.1);
+    auto kMax = static_cast<int>(UnFixed.size() * 0.1);
     if (kMax < 2) {
       kMax = 2;
     }
@@ -113,43 +154,15 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
     std::ranges::shuffle(chosenRK, SOLVER_RNG);
     chosenRK.resize(kMax);
 
-    std::ranges::fill(z, 0.0);
-    std::ranges::fill(g, std::numeric_limits<double>::infinity());
-
-    for (int k = 0; k < kMax; k++) {
-      int i = chosenRK[k];
-      TSol sAux = s;
-
-      LineSearch(sAux, h, i, z[i], g[i], solver);
-
-      if (g[i] < minG) {
-        minG = g[i];
-      }
-      if (g[i] > maxG && g[i] < std::numeric_limits<double>::infinity()) {
-        maxG = g[i];
-      }
-    }
-
-    if (minG == std::numeric_limits<double>::infinity()) {
+    BuildGraspRcl(s, h, alpha, chosenRK, buf, solver);
+    if (buf.rcl.empty()) {
       break;
     }
 
-    RCL.clear();
-    const double threshold =
-        std::lerp(minG, maxG, static_cast<double>(alpha));
-    for (int k = 0; k < kMax; k++) {
-      if (g[chosenRK[k]] <= threshold) {
-        RCL.push_back(chosenRK[k]);
-      }
-    }
-
-    if (RCL.empty()) {
-      break;
-    }
-
-    const int kBest = RCL[irandomico(0, static_cast<int>(RCL.size()) - 1)];
-    s.rk[kBest] = z[kBest];
-    s.ofv = g[kBest];
+    const int kBest =
+        buf.rcl[irandomico(0, static_cast<int>(buf.rcl.size()) - 1)];
+    s.rk[kBest] = buf.z[kBest];
+    s.ofv = buf.g[kBest];
 
     if (const auto it = std::ranges::find(UnFixed, kBest);
         it != UnFixed.end()) {

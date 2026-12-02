@@ -142,8 +142,8 @@ static int GetBestNeighborLabel(int currentLabel,
   }
 
   double melhorPeso = std::numeric_limits<double>::lowest();
-  auto it = totalLabels.find(currentLabel);
-  if (it != totalLabels.end()) {
+  if (const auto it = totalLabels.find(currentLabel);
+      it != totalLabels.end()) {
     melhorPeso = it->second;
   }
 
@@ -199,7 +199,7 @@ static void LP(const std::vector<std::vector<std::pair<int, double>>> &listaAres
 // -------------------------------------------------------------------------
 static void PromisingLP(int p, double pe, std::vector<int> &label,
                         std::vector<int> &promising) {
-  const int Tpe = static_cast<int>(p * pe);
+  const auto Tpe = static_cast<int>(p * pe);
   std::vector<int> grupos;
 
   for (int i = 0; i < Tpe; i++) {
@@ -269,7 +269,7 @@ struct BrkgaCsSearchState {
                                           const std::vector<TSol> &Pop,
                                           double &bestOFV, RkoSolver &solver,
                                           const TRunData &runData) {
-  const int eliteCount = static_cast<int>(params.pop_size * params.pe);
+  const auto eliteCount = static_cast<int>(params.pop_size * params.pe);
   const int dim = solver.getProblemDimension();
 
   for (int i = eliteCount; i < params.pop_size; i++) {
@@ -300,8 +300,8 @@ ApplyCommunityLocalSearch(std::vector<TSol> &Pop, const BrkgaCsParams &params,
                           BrkgaCsSearchState &state, std::vector<int> &RKorder,
                           RkoSolver &solver, const TRunData &runData) {
   state.no_improv_brkga = 0;
-  const int limitElite = static_cast<int>(params.pop_size * params.pe);
-  std::vector<int> promising(limitElite, 0);
+  const auto limitElite = static_cast<int>(params.pop_size * params.pe);
+  std::vector promising(limitElite, 0);
 
   IC(params.pop_size, params.pe, Pop, promising, solver.getProblemDimension());
 
@@ -456,11 +456,11 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
   std::ranges::sort(Pop, sortByFitness);
 
   double lastNM_time = 0.0;
-  const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
-  const double tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
+  const auto tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
+  const auto tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
 
   // run the evolutionary process until stop criterion
-  while (currentTime < runData.MAXTIME * runData.restart) {
+  while (currentTime < runData.MAXTIME * runData.restart && !SOLVER_SHOULD_STOP) {
     numGenerations++;
     noImprovBRKGA++;
     improv = 0;
@@ -569,14 +569,13 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
           .delta = delta,
           .method = method,
       };
-      if (!ApplyCommunityLocalSearch(Pop, cs_params, ls_state, RKorder, solver,
-                                     runData)) {
-        break;
+      if (ApplyCommunityLocalSearch(Pop, cs_params, ls_state, RKorder, solver,
+                                    runData)) {
+        bestInd = ls_state.best_ind;
+        bestGeneration = ls_state.best_generation;
+        noImprovBRKGA = ls_state.no_improv_brkga;
+        delta = ls_state.delta;
       }
-      bestInd = ls_state.best_ind;
-      bestGeneration = ls_state.best_generation;
-      noImprovBRKGA = ls_state.no_improv_brkga;
-      delta = ls_state.delta;
     }
 
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);

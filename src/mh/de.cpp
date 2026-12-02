@@ -21,7 +21,7 @@ using namespace rkolib::core;
 // -------------------------------------------------------------------------
 static void UpdatePopulationDE(int sizePop, std::vector<TSol> &Pop,
                                RkoSolver &solver) {
-  int oldPsize = static_cast<int>(Pop.size());
+  const auto oldPsize = static_cast<int>(Pop.size());
 
   if (oldPsize > sizePop) {
     Pop.resize(sizePop);
@@ -41,7 +41,9 @@ static void UpdatePopulationDE(int sizePop, std::vector<TSol> &Pop,
 static TSol GenerateTrialDE(int targetIdx, int sizePop, double Cr, double F,
                             const std::vector<TSol> &Pop, const TSol &bestInd,
                             RkoSolver &solver) {
-  int r1, r2, r3;
+  int r1 = 0;
+  int r2 = 0;
+  int r3 = 0;
   do {
     r1 = irandomico(0, sizePop - 1);
   } while (r1 == targetIdx);
@@ -320,7 +322,6 @@ void DE(const TRunData &runData, RkoSolver &solver) {
     if (runData.control == 1 && !S.empty()) {
       if (improv) {
         R = 1.0;
-        improv = 0;
       } else {
         R = (std::abs(bestOFcurrent) > math_eps)
                 ? (bestInd.ofv - bestOFcurrent) /

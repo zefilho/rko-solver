@@ -8,31 +8,6 @@ namespace rkolib::mh {
 
 using namespace rkolib::core;
 
-// -------------------------------------------------------------------------
-// Helper Function: UpdateParticleVelocityAndPosition
-// -------------------------------------------------------------------------
-static void UpdateParticleVelocityAndPosition(TSol &x, const TSol &pBest,
-                                              const TSol &gBest,
-                                              std::vector<float> &v, float c1,
-                                              float c2, float w, int dim) {
-  for (int j = 0; j < dim; j++) {
-    float r1 = (float)randomico(0, 1);
-    float r2 = (float)randomico(0, 1);
-
-    v[j] = w * (v[j] +
-                (c1 * r1 * ((float)pBest.rk[j] - (float)x.rk[j])) +
-                (c2 * r2 * ((float)gBest.rk[j] - (float)x.rk[j])));
-
-    double oldrk = x.rk[j];
-    x.rk[j] = x.rk[j] + v[j];
-
-    if (x.rk[j] < 0.0 || x.rk[j] >= 1.0) {
-      x.rk[j] = oldrk;
-      v[j] = 0;
-    }
-  }
-}
-
 struct PsoParams {
   int p_size = 0;
   float c1 = 0.0f;
@@ -52,12 +27,41 @@ struct PsoSwarm {
 };
 
 // -------------------------------------------------------------------------
+// Helper Function: UpdateParticleVelocityAndPosition
+// -------------------------------------------------------------------------
+static void UpdateParticleVelocityAndPosition(TSol &x, const TSol &pBest,
+                                              const TSol &gBest,
+                                              std::vector<float> &v,
+                                              const PsoParams &params,
+                                              int dim) {
+  for (int j = 0; j < dim; j++) {
+    const auto r1 = static_cast<float>(randomico(0, 1));
+    const auto r2 = static_cast<float>(randomico(0, 1));
+
+    v[j] = params.w *
+           (v[j] +
+            (params.c1 * r1 *
+             (static_cast<float>(pBest.rk[j]) - static_cast<float>(x.rk[j]))) +
+            (params.c2 * r2 *
+             (static_cast<float>(gBest.rk[j]) - static_cast<float>(x.rk[j]))));
+
+    const double oldrk = x.rk[j];
+    x.rk[j] = x.rk[j] + v[j];
+
+    if (x.rk[j] < 0.0 || x.rk[j] >= 1.0) {
+      x.rk[j] = oldrk;
+      v[j] = 0.0f;
+    }
+  }
+}
+
+// -------------------------------------------------------------------------
 // Helper Function: UpdateParticleSize
 // Description: Internal logic to resize population based on Q-Learning
 // -------------------------------------------------------------------------
 static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
                                RkoSolver &solver) {
-  const int oldPsize = static_cast<int>(swarm.x.size());
+  const auto oldPsize = static_cast<int>(swarm.x.size());
   if (oldPsize == params.p_size) {
     return;
   }
@@ -83,8 +87,7 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
     }
 
     UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
-                                      swarm.v[i], params.c1, params.c2,
-                                      params.w, dim);
+                                      swarm.v[i], params, dim);
     solver.decodeSolution(swarm.x[i]);
     swarm.p_best[i] = swarm.x[i];
   }
@@ -97,7 +100,7 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
                                           const PsoParams &params,
                                           RkoSolver &solver,
                                           const TRunData &runData) {
-  const int currentPsize = static_cast<int>(swarm.x.size());
+  const auto currentPsize = static_cast<int>(swarm.x.size());
   bool improved = false;
   const int dim = solver.getProblemDimension();
 
@@ -111,8 +114,7 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
     }
 
     UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
-                                      swarm.v[i], params.c1, params.c2,
-                                      params.w, dim);
+                                      swarm.v[i], params, dim);
     solver.decodeSolution(swarm.x[i]);
 
     if (swarm.x[i].ofv < swarm.best_of_current) {
@@ -242,8 +244,8 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
   }
 
   double lastNM_time = 0.0;
-  const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
-  const double tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
+  const auto tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
+  const auto tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
 
   PsoSwarm swarm{
       .x = std::move(X),

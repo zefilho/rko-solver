@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <ranges>
+#include <span>
 #include <sstream>
 #include <vector>
 
@@ -59,13 +60,15 @@ public:
       int currentLocation = 0;
       double routeDistance = 0.0;
 
-      for (int k = 0; k < clientsPerVehicle && currentClientIdx < numClients;
-           ++k) {
-        const int nextLocation = giantTour[currentClientIdx].second;
+      const int count =
+          std::min(clientsPerVehicle, numClients - currentClientIdx);
+      for (const auto &entry :
+           std::span(giantTour).subspan(currentClientIdx, count)) {
+        const int nextLocation = entry.second;
         routeDistance += distMatrix[currentLocation][nextLocation];
         currentLocation = nextLocation;
-        currentClientIdx++;
       }
+      currentClientIdx += count;
 
       routeDistance += distMatrix[currentLocation][0];
       s.objs[v] = routeDistance;

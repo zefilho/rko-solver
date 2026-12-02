@@ -46,7 +46,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include <Windows.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -492,9 +492,17 @@ void RkoSolver::executeParallelMethods(double startTime,
 #pragma omp critical
           std::cerr << "[T-" << tid << "] RKO Exception: " << e.what()
                     << std::endl;
-        } catch (const std::exception &e) {
+        } catch (const std::runtime_error &e) {
 #pragma omp critical
-          std::cerr << "[T-" << tid << "] Standard Exception: " << e.what()
+          std::cerr << "[T-" << tid << "] Runtime Exception: " << e.what()
+                    << std::endl;
+        } catch (const std::logic_error &e) {
+#pragma omp critical
+          std::cerr << "[T-" << tid << "] Logic Exception: " << e.what()
+                    << std::endl;
+        } catch (const std::bad_alloc &e) {
+#pragma omp critical
+          std::cerr << "[T-" << tid << "] Allocation Exception: " << e.what()
                     << std::endl;
         }
 
@@ -666,10 +674,8 @@ void RkoSolver::decodeSolution(core::TSol &sol,
       }
 
       if (!config_.fixed_nadir_point && !state_.bounds_initialized &&
-          sol.objs[k] < 1.0e12) {
-        if (sol.objs[k] > state_.nadir_point[k]) {
-          state_.nadir_point[k] = sol.objs[k];
-        }
+          sol.objs[k] < 1.0e12 && sol.objs[k] > state_.nadir_point[k]) {
+        state_.nadir_point[k] = sol.objs[k];
       }
 
       if (state_.nadir_point[k] <= state_.ideal_point[k] + 1e-7) {

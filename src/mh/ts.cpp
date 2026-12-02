@@ -55,7 +55,7 @@ ExploreNeighborhoodTS(const TSol &s, const TSol &sBest,
   nb.best_i = -1;
   nb.best_j = -1;
 
-  const int maxSamples = static_cast<int>(
+  const auto maxSamples = static_cast<int>(
       static_cast<double>(dim) * dim * nb.neighborhood_size);
   for (int k = 0; k < maxSamples; k++) {
     if (SOLVER_SHOULD_STOP) {
@@ -260,8 +260,8 @@ void TS(const TRunData &runData, RkoSolver &solver) {
 
     // Deterministic condition to call Nelder-Mead
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       NelderMeadSearch(s, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
       lastNM_time = currentTime;

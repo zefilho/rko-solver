@@ -24,7 +24,7 @@ using namespace rkolib::core;
 // -------------------------------------------------------------------------
 static void UpdateArchiveSize(std::vector<TSol> &T, int archive_size,
                               RkoSolver &solver) {
-  int oldPsize = static_cast<int>(T.size());
+  const auto oldPsize = static_cast<int>(T.size());
 
   if (oldPsize > archive_size) {
     T.resize(archive_size);
@@ -44,7 +44,7 @@ static void UpdateArchiveSize(std::vector<TSol> &T, int archive_size,
 // -------------------------------------------------------------------------
 [[nodiscard]] static double ACO_calculate_weight(int archive_size,
                                                  double q_param, int rank) {
-  const double l_minus_1 = static_cast<double>(rank - 1);
+  const auto l_minus_1 = static_cast<double>(rank - 1);
   const double qk_product = q_param * archive_size;
 
   if (qk_product < std::numeric_limits<double>::epsilon()) {
@@ -122,7 +122,7 @@ static TSol ACO_construct_solution(int archive_size, double q_param,
       sigma_val = 0.9999;
     }
 
-    std::normal_distribution<double> normal_dist(mu_val, sigma_val);
+    std::normal_distribution normal_dist(mu_val, sigma_val);
     double sampled_value = normal_dist(SOLVER_RNG);
 
     int attempts = 0;
@@ -332,7 +332,6 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
     if (runData.control == 1 && !S.empty()) {
       if (improv) {
         R = 1.0;
-        improv = 0;
       } else {
         R = 0.0;
       }

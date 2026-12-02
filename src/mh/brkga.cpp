@@ -283,12 +283,8 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
             .rhoe = rhoe,
         };
         !GenerateOffspring(cross_params, PopInter, Pop, bestOff, solver,
-                           runData)) {
-      break;
-    }
-
-    // 3. MUTANTS
-    if (!GenerateMutants(crossoverLimit, p, PopInter, solver, runData)) {
+                           runData) ||
+        !GenerateMutants(crossoverLimit, p, PopInter, solver, runData)) {
       break;
     }
 

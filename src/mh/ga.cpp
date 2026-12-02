@@ -32,7 +32,9 @@ static void UpdatePopulation(int sizePop, std::vector<TSol> &Pop,
 static void TournamentSelection(const std::vector<TSol> &pop,
                                 std::vector<TSol> &popInter, int sizePop) {
   for (int j = 0; j < sizePop; j++) {
-    int p1, p2, p3;
+    int p1 = 0;
+    int p2 = 0;
+    int p3 = 0;
     do {
       p1 = irandomico(0, sizePop - 1);
       p2 = irandomico(0, sizePop - 1);

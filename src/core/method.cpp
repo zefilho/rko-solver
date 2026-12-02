@@ -1,6 +1,7 @@
 #include "rkolib/core/method.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -142,48 +143,63 @@ void CreatePoolSolutions(rkolib::RkoSolver &solver, const int sizePool) {
 
 
 
+namespace {
+
+[[nodiscard]] bool IsExactClone(const TSol &pool_sol, const TSol &candidate) {
+  for (size_t k = 0; k < candidate.objs.size(); ++k) {
+    if (std::abs(pool_sol.objs[k] - candidate.objs[k]) > 1e-9) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool Dominates(const TSol &pool_sol, const TSol &candidate) {
+  bool strictly_better = false;
+  for (size_t k = 0; k < candidate.objs.size(); ++k) {
+    if (pool_sol.objs[k] > candidate.objs[k] + 1e-9) {
+      return false;
+    }
+    if (pool_sol.objs[k] < candidate.objs[k] - 1e-9) {
+      strictly_better = true;
+    }
+  }
+  return strictly_better;
+}
+
+[[nodiscard]] bool IsDuplicateOrDominated(const TSol &candidate,
+                                          std::span<const TSol> pool,
+                                          bool is_mo) {
+  for (const auto &pool_sol : pool) {
+    if (!is_mo) {
+      if (std::abs(pool_sol.ofv - candidate.ofv) < 1e-9) {
+        return true;
+      }
+      continue;
+    }
+    if (IsExactClone(pool_sol, candidate) || Dominates(pool_sol, candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
 void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int updateMethod) {
   #pragma omp critical(pool_lock)
   {
-    int pool_size = static_cast<int>(SOLVER_POOL.size());
+    const auto pool_size = static_cast<int>(SOLVER_POOL.size());
     
     // REGRA OPENMP: Só executa se o pool for maior que 0 (Sem 'return' antecipado)
     if (pool_size > 0) {
-        bool is_mo = s.objs.size() > 1;
+        const bool is_mo = s.objs.size() > 1;
 
         // ====================================================================
         // FILTRO GLOBAL: Guardião de Clones e Dominância Restrita
         // ====================================================================
-        bool exists = false;
-        bool is_dominated = false;
-
-        for (const auto& pool_sol : SOLVER_POOL) {
-            if (is_mo) {
-                // Verifica Clone Exato
-                bool clone = true;
-                for (size_t k = 0; k < s.objs.size(); ++k) {
-                    if (std::abs(pool_sol.objs[k] - s.objs[k]) > 1e-9) clone = false;
-                }
-                if (clone) { exists = true; break; }
-
-                // Verifica Dominância
-                bool strictly_better = false;
-                bool worse_in_any = false;
-                for (size_t k = 0; k < s.objs.size(); ++k) {
-                    if (pool_sol.objs[k] > s.objs[k] + 1e-9) worse_in_any = true;
-                    if (pool_sol.objs[k] < s.objs[k] - 1e-9) strictly_better = true;
-                }
-                if (!worse_in_any && strictly_better) {
-                    is_dominated = true;
-                    break;
-                }
-            } else {
-                if (std::abs(pool_sol.ofv - s.ofv) < 1e-9) { exists = true; break; }
-            }
-        }
-
         // REGRA OPENMP: Só procede se a solução passou nos filtros
-        if (!exists && !is_dominated) {
+        if (!IsDuplicateOrDominated(s, SOLVER_POOL, is_mo)) {
             
             // Atualiza metadados da nova solução
             s.best_time = std::max(0.0, get_time_in_seconds() - SolverContext::instance().getRunStartTime());
@@ -380,7 +396,8 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                         if (R >= K) R = K - 1; 
                     };
 
-                    std::vector<double> pool_t(pool_size), pool_d(pool_size);
+                    std::vector<double> pool_t(pool_size);
+                    std::vector<double> pool_d(pool_size);
                     std::vector<int> pool_R(pool_size);
                     std::vector<int> count_R(K, 0);
 
@@ -389,7 +406,8 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                         count_R[pool_R[i]]++;
                     }
 
-                    double s_t, s_d;
+                    double s_t = 0.0;
+                    double s_d = 0.0;
                     int s_R;
                     calc_signature(s.objs[0], s.objs[1], s_t, s_d, s_R);
 
@@ -687,8 +705,8 @@ void SwapLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
   rkolib::core::TSol sBest = s;
   const float rate = 1.0f;
   const int n = solver.getProblemDimension();
-  const int limitI = static_cast<int>((n - 1) * rate);
-  const int limitJ = static_cast<int>(n * rate);
+  const auto limitI = static_cast<int>((n - 1) * rate);
+  const auto limitJ = static_cast<int>(n * rate);
 
   if (strategy == 1) {
     runFirstImprovement(s, sBest, solver, RKorder, limitI, limitJ);
@@ -742,13 +760,13 @@ void FareyLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
              std::vector<int> &RKorder) {
   std::shuffle(RKorder.begin(), RKorder.end(), SOLVER_RNG);
 
-  static const std::vector<double> F = {
+  static constexpr std::array F = {
       0.00, 0.142857, 0.166667, 0.20,     0.25, 0.285714, 0.333333,
       0.40, 0.428571, 0.50,     0.571429, 0.60, 0.666667, 0.714286,
       0.75, 0.80,     0.833333, 0.857143, 1.0};
 
-  float rate = 1.0;
-  int limit = static_cast<int>(solver.getProblemDimension() * rate);
+  const float rate = 1.0f;
+  const auto limit = static_cast<int>(solver.getProblemDimension() * rate);
 
   TSol sBest = s;
   TSol sCurrent = s;

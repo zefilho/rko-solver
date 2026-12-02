@@ -16,8 +16,7 @@
 #include "rkolib/core/exceptions.hpp"
 #include "rkolib/core/scalarizer.hpp" // Para IScalarizer
 
-namespace rkolib {
-namespace core {
+namespace rkolib::core {
 
 /**
  * @brief Wrapper alinhado em 64 bytes (Cache Line) para evitar False Sharing
@@ -147,5 +146,4 @@ private:
 #define SOLVER_POOL rkolib::core::SolverContext::instance().getPool()
 #define SOLVER_SHOULD_STOP rkolib::core::SolverContext::instance().shouldStop()
 
-} // namespace core
-} // namespace rkolib
+} // namespace rkolib::core

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <ranges>
+#include <type_traits>
 #include <vector>
 
 #include "rkolib/core/method.hpp"
@@ -61,23 +62,33 @@ static void IPRApplyBlock(TSol &s, const TSol &guide, int bl,
   }
 }
 
+struct IprConfig {
+  int block_size = 1;
+  int num_block = 1;
+  int dim = 0;
+  int max_steps = 0;
+  bool external = false;
+  bool randomized = false;
+  double start_time_mh = 0.0;
+};
+
 static int IPRSelectMove(const TSol &s, const TSol &guide,
-                         const std::vector<int> &cand, int blockSize, int n,
-                         bool external, bool randomized, TSol &chosen,
-                         RkoSolver &solver) {
-  int numCand = static_cast<int>(cand.size());
+                         const std::vector<int> &cand, const IprConfig &cfg,
+                         TSol &chosen, RkoSolver &solver) {
+  const auto numCand = static_cast<int>(cand.size());
   std::vector<TSol> neigh(numCand);
   std::vector<int> order(numCand);
 
   for (int c = 0; c < numCand; c++) {
     neigh[c] = s;
-    IPRApplyBlock(neigh[c], guide, cand[c], blockSize, n, external);
+    IPRApplyBlock(neigh[c], guide, cand[c], cfg.block_size, cfg.dim,
+                  cfg.external);
     solver.decodeSolution(neigh[c]);
     order[c] = c;
   }
 
   int pick = 0;
-  if (!randomized) {
+  if (!cfg.randomized) {
     for (int c = 1; c < numCand; c++) {
       if (neigh[c].ofv < neigh[pick].ofv) {
         pick = c;
@@ -88,7 +99,8 @@ static int IPRSelectMove(const TSol &s, const TSol &guide,
       return neigh[x].ofv < neigh[y].ofv;
     });
 
-    int rclSize = std::max(1, static_cast<int>(std::ceil(IPR_RCL_FRAC * numCand)));
+    const int rclSize =
+        std::max(1, static_cast<int>(std::ceil(IPR_RCL_FRAC * numCand)));
     pick = order[irandomico(0, rclSize - 1)];
   }
 
@@ -96,27 +108,25 @@ static int IPRSelectMove(const TSol &s, const TSol &guide,
   return pick;
 }
 
-static TSol IPRPathOneWay(const TSol &start, const TSol &guide, int blockSize,
-                          int numBlock, int maxSteps, bool external,
-                          bool randomized, const TRunData &runData,
-                          RkoSolver &solver, double start_timeMH) {
-  int n = solver.getProblemDimension();
+static TSol IPRPathOneWay(const TSol &start, const TSol &guide,
+                          const IprConfig &cfg, const TRunData &runData,
+                          RkoSolver &solver) {
   TSol bestPath = start;
   bestPath.ofv = std::numeric_limits<double>::infinity();
 
-  std::vector<int> cand = IPRDifferentBlocks(start, guide, blockSize, numBlock, n);
+  std::vector<int> cand =
+      IPRDifferentBlocks(start, guide, cfg.block_size, cfg.num_block, cfg.dim);
 
-  int numSteps = external ? static_cast<int>(cand.size())
-                          : static_cast<int>(cand.size()) - 1;
-  if (numSteps > maxSteps) {
-    numSteps = maxSteps;
+  int numSteps = cfg.external ? static_cast<int>(cand.size())
+                              : static_cast<int>(cand.size()) - 1;
+  if (numSteps > cfg.max_steps) {
+    numSteps = cfg.max_steps;
   }
 
   TSol sCurrent = start;
   TSol sNext;
   for (int step = 0; step < numSteps; step++) {
-    int pick = IPRSelectMove(sCurrent, guide, cand, blockSize, n, external,
-                             randomized, sNext, solver);
+    const int pick = IPRSelectMove(sCurrent, guide, cand, cfg, sNext, solver);
 
     sCurrent = sNext;
     cand.erase(cand.begin() + pick);
@@ -125,7 +135,7 @@ static TSol IPRPathOneWay(const TSol &start, const TSol &guide, int blockSize,
       bestPath = sCurrent;
     }
 
-    if (IPRTimeIsOver(runData, start_timeMH)) {
+    if (IPRTimeIsOver(runData, cfg.start_time_mh)) {
       break;
     }
   }
@@ -133,10 +143,9 @@ static TSol IPRPathOneWay(const TSol &start, const TSol &guide, int blockSize,
   return bestPath;
 }
 
-static TSol IPRPathMixed(const TSol &atual, const TSol &guia, int blockSize,
-                         int numBlock, const TRunData &runData,
-                         RkoSolver &solver, double start_timeMH) {
-  int n = solver.getProblemDimension();
+static TSol IPRPathMixed(const TSol &atual, const TSol &guia,
+                         const IprConfig &cfg, const TRunData &runData,
+                         RkoSolver &solver) {
   TSol bestPath = atual;
   bestPath.ofv = std::numeric_limits<double>::infinity();
 
@@ -144,14 +153,15 @@ static TSol IPRPathMixed(const TSol &atual, const TSol &guia, int blockSize,
   TSol sB = guia;
   TSol sNext;
 
-  std::vector<int> cand = IPRDifferentBlocks(sA, sB, blockSize, numBlock, n);
+  std::vector<int> cand =
+      IPRDifferentBlocks(sA, sB, cfg.block_size, cfg.num_block, cfg.dim);
 
   bool forward = true;
   while (cand.size() > 1) {
     TSol *I = forward ? &sA : &sB;
     const TSol *G = forward ? &sB : &sA;
 
-    int pick = IPRSelectMove(*I, *G, cand, blockSize, n, false, false, sNext, solver);
+    const int pick = IPRSelectMove(*I, *G, cand, cfg, sNext, solver);
 
     *I = sNext;
     cand.erase(cand.begin() + pick);
@@ -162,7 +172,7 @@ static TSol IPRPathMixed(const TSol &atual, const TSol &guia, int blockSize,
 
     forward = !forward;
 
-    if (IPRTimeIsOver(runData, start_timeMH)) {
+    if (IPRTimeIsOver(runData, cfg.start_time_mh)) {
       break;
     }
   }
@@ -276,25 +286,31 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
 
     const int blockSize = std::max(1, static_cast<int>(n * alphaBlock));
     const int numBlock = (n + blockSize - 1) / blockSize;
-    const int numDiff = static_cast<int>(
+    const auto numDiff = static_cast<int>(
         IPRDifferentBlocks(atual, guia, blockSize, numBlock, n).size());
 
     TSol bestPath = atual;
     bestPath.ofv = std::numeric_limits<double>::infinity();
 
     if (numDiff > 0) {
+      IprConfig cfg{
+          .block_size = blockSize,
+          .num_block = numBlock,
+          .dim = n,
+          .max_steps = numDiff,
+          .external = false,
+          .randomized = false,
+          .start_time_mh = start_timeMH,
+      };
       using enum PRType;
       switch (typePR) {
       case kOneWay:
-        bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
-                                 false, false, runData, solver, start_timeMH);
+        bestPath = IPRPathOneWay(atual, guia, cfg, runData, solver);
         break;
       case kBackForth: {
-        const auto xF = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
-                                      false, false, runData, solver, start_timeMH);
+        const auto xF = IPRPathOneWay(atual, guia, cfg, runData, solver);
         if (!IPRTimeIsOver(runData, start_timeMH)) {
-          const auto xB = IPRPathOneWay(guia, atual, blockSize, numBlock, numDiff,
-                                        false, false, runData, solver, start_timeMH);
+          const auto xB = IPRPathOneWay(guia, atual, cfg, runData, solver);
           bestPath = (xF.ofv <= xB.ofv) ? xF : xB;
         } else {
           bestPath = xF;
@@ -302,23 +318,20 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
         break;
       }
       case kMixed:
-        bestPath = IPRPathMixed(atual, guia, blockSize, numBlock, runData,
-                                solver, start_timeMH);
+        bestPath = IPRPathMixed(atual, guia, cfg, runData, solver);
         break;
       case kGrapr:
-        bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
-                                 false, true, runData, solver, start_timeMH);
+        cfg.randomized = true;
+        bestPath = IPRPathOneWay(atual, guia, cfg, runData, solver);
         break;
-      case kTruncated: {
-        const int maxSteps =
+      case kTruncated:
+        cfg.max_steps =
             std::max(1, static_cast<int>(std::ceil(IPR_TRUNC_FRAC * numDiff)));
-        bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, maxSteps,
-                                 false, false, runData, solver, start_timeMH);
+        bestPath = IPRPathOneWay(atual, guia, cfg, runData, solver);
         break;
-      }
       case kExternal:
-        bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
-                                 true, false, runData, solver, start_timeMH);
+        cfg.external = true;
+        bestPath = IPRPathOneWay(atual, guia, cfg, runData, solver);
         break;
       }
     }
@@ -335,7 +348,8 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
         bestIPR = bestPath;
 
         if (runData.debug > 0) {
-          std::cout << "[DEBUG][MH] IPR (type=" << static_cast<int>(typePR)
+          std::cout << "[DEBUG][MH] IPR (type="
+                    << static_cast<std::underlying_type_t<PRType>>(typePR)
                     << ", alpha=" << alphaBlock
                     << ") encontrou nova melhor solucao: ofv=" << bestIPR.ofv
                     << std::endl;
