@@ -23,8 +23,8 @@ namespace {
 
 [[nodiscard]] fs::path BuildQTablePath(std::string_view method,
                                        const fs::path &out_dir) {
-  const std::string filename = "QTable_" + std::string(method) + ".txt";
-  return out_dir.empty() ? fs::path(filename) : (out_dir / filename);
+  const fs::path filename = std::format("QTable_{}.txt", method);
+  return out_dir.empty() ? filename : (out_dir / filename);
 }
 
 [[nodiscard]] bool ParseActionQPair(std::string_view token, int expected_target,
@@ -248,15 +248,15 @@ bool LoadQTable(std::vector<TState> &S, std::string_view method,
         bool valid = true;
 
         for (size_t i = 0; i < S.size() && valid; ++i) {
-          size_t state_idx = 0;
-          if (!(in >> tag >> state_idx) || tag != "S" || state_idx != i) {
+          if (size_t state_idx = 0;
+              !(in >> tag >> state_idx) || tag != "S" || state_idx != i) {
             valid = false;
             break;
           }
 
           for (size_t j = 0; j < file_num_par; ++j) {
-            double p_val = 0.0;
-            if (!(in >> p_val) || std::fabs(p_val - S[i].par[j]) > 1e-6) {
+            if (double p_val = 0.0;
+                !(in >> p_val) || std::fabs(p_val - S[i].par[j]) > 1e-6) {
               valid = false;
               break;
             }
@@ -274,8 +274,8 @@ bool LoadQTable(std::vector<TState> &S, std::string_view method,
 
           loaded_qa[i].resize(num_actions, 0.0);
           for (size_t k = 0; k < num_actions; ++k) {
-            std::string pair_token;
-            if (!(in >> pair_token) ||
+            if (std::string pair_token;
+                !(in >> pair_token) ||
                 !ParseActionQPair(pair_token, S[i].Ai[k], loaded_qa[i][k])) {
               valid = false;
               break;

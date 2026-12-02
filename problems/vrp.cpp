@@ -51,7 +51,7 @@ public:
 
     s.objs.assign(numVehicles, 0.0);
 
-    const int clientsPerVehicle = static_cast<int>(
+    const auto clientsPerVehicle = static_cast<int>(
         std::ceil(static_cast<double>(numClients) / numVehicles));
     int currentClientIdx = 0;
 

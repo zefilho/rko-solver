@@ -103,7 +103,7 @@ private:
   };
 
   void initializeRegistry();
-  void validateConfiguration();
+  void validateConfiguration() const;
   void loadProblemData();
   void unloadProblemLibrary();
   void initializeStatistics();
@@ -113,8 +113,8 @@ private:
   void updateStatistics(const core::TSol &runSolution, double startTime,
                         double endTime);
   void computeFinalStatistics();
-  void displayResults();
-  void cleanup();
+  void displayResults() const;
+  void cleanup() const;
   void syncReferencePointsAndPool(core::TSol *bestRunSol = nullptr);
 
   [[nodiscard]] std::string getActiveName(int index) const;

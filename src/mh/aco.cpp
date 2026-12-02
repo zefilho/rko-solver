@@ -149,7 +149,7 @@ static void ACO_update_archive(int archive_size, std::vector<TSol> &T,
     T.push_back(sol);
   }
 
-  std::sort(T.begin(), T.end(), sortByFitness);
+  std::ranges::sort(T, sortByFitness);
 
   if (static_cast<int>(T.size()) > archive_size) {
     T.resize(archive_size);
@@ -175,8 +175,7 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
   int bestGeneration = 0;
   int improv = 0;
 
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   int dim = solver.getProblemDimension();
 
@@ -241,7 +240,7 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
       bestSolution = T[i];
     }
   }
-  std::sort(T.begin(), T.end(), sortByFitness);
+  std::ranges::sort(T, sortByFitness);
 
   double lastNM_time = 0.0;
   const double tauMinNM_sec =
@@ -309,8 +308,8 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
 
     // Deterministic condition to call Nelder-Mead
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       NelderMeadSearch(T[0], solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
       lastNM_time = currentTime;
@@ -340,8 +339,7 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

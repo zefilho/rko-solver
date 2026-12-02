@@ -100,7 +100,7 @@ struct GaGenerationState {
 // -------------------------------------------------------------------------
 // Helper Function: EvaluateOffspring
 // -------------------------------------------------------------------------
-static void EvaluateOffspring(TSol &child, GaGenerationState &state,
+static void EvaluateOffspring(const TSol &child, GaGenerationState &state,
                               const TRunData &runData) {
   if (child.ofv < state.best_ind.ofv) {
     state.delta =
@@ -167,8 +167,7 @@ void GA(const TRunData &runData, RkoSolver &solver) {
   int bestGeneration = 0; // generation in which found the best solution
   int improv = 0;         // improvement flag
 
-  double start_timeMH = get_time_in_seconds(); // start computational time
-  double end_timeMH = get_time_in_seconds();   // end computational time
+  const double start_timeMH = get_time_in_seconds(); // start computational time
 
   std::vector<int> RKorder(solver.getProblemDimension());
   std::iota(RKorder.begin(), RKorder.end(), 0);
@@ -310,8 +309,8 @@ void GA(const TRunData &runData, RkoSolver &solver) {
     // Local Search (Nelder-Mead)
     // -----------------------------------------------------------------
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       TSol sNM = bestInd;
       NelderMeadSearch(sNM, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
@@ -347,8 +346,7 @@ void GA(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = (float)(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

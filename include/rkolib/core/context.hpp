@@ -50,10 +50,8 @@ public:
   // -------------------------------------------------------------------------
 
   std::mt19937 &getRng() {
-    int thread_id = omp_get_thread_num();
-
-    // Agora rngs_ é dimensionado com folga em setSeed, evitando fallback concorrente em rngs_[0]
-    if (thread_id >= 0 && thread_id < static_cast<int>(rngs_.size())) {
+    if (const int thread_id = omp_get_thread_num();
+        thread_id >= 0 && thread_id < static_cast<int>(rngs_.size())) {
       return rngs_[thread_id].engine;
     }
     return rngs_[0].engine;
@@ -106,8 +104,8 @@ public:
     std::ranges::sort(pool_, {}, &TSol::ofv);
   }
 
-  // Re-avalia todo o Pool com o novo Ideal/Nadir sem re-executar o Decoder
-  // e já reordena para que pool_[0] reflita o verdadeiro líder na nova régua!
+  // Re-evaluates all solutions in the Pool with updated Ideal/Nadir bounds
+  // without re-running the Decoder, then re-sorts so pool_[0] is the leader.
   void rescalarizePool(IScalarizer &scalarizer,
                        const std::vector<double> &lambda,
                        const std::vector<double> &idealPoint,

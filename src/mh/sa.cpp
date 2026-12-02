@@ -136,8 +136,8 @@ RunTemperatureLoop(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
 
     state.current_time =
         static_cast<float>(get_time_in_seconds() - state.start_time_mh);
-    const double deltaT_NM = state.current_time - state.last_nm_time;
-    if ((state.improv && deltaT_NM >= cfg.tau_min_nm_sec) ||
+    if (const double deltaT_NM = state.current_time - state.last_nm_time;
+        (state.improv && deltaT_NM >= cfg.tau_min_nm_sec) ||
         (deltaT_NM >= cfg.tau_max_nm_sec)) {
       NelderMeadSearch(s, solver);
       state.current_time =

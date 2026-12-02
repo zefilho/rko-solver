@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <ranges>
 #include <vector>
 
 #include "rkolib/core/method.hpp"
@@ -35,13 +36,10 @@ struct TsNeighborhoodState {
 // -------------------------------------------------------------------------
 [[nodiscard]] static bool IsMoveTabu(const std::vector<TTabuMove> &tabuList,
                                      int i, int j, int iteration) {
-  for (const auto &t : tabuList) {
-    if (((t.i == i && t.j == j) || (t.i == j && t.j == i)) &&
-        iteration < t.expiration) {
-      return true;
-    }
-  }
-  return false;
+  return std::ranges::any_of(tabuList, [i, j, iteration](const TTabuMove &t) {
+    return ((t.i == i && t.j == j) || (t.i == j && t.j == i)) &&
+           iteration < t.expiration;
+  });
 }
 
 // -------------------------------------------------------------------------
@@ -105,8 +103,7 @@ void TS(const TRunData &runData, RkoSolver &solver) {
   TSol sBestViz;
 
   float currentTime = 0.0f;
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   int dim = solver.getProblemDimension();
   std::vector<int> RKorder(dim);
@@ -288,8 +285,7 @@ void TS(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

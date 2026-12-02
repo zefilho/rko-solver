@@ -35,9 +35,9 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
   const char *method = "EILS";
   int Iter = 0;
 
-  TSol sBest,     // best solution of the E-ILS (s*)
-      sLine,      // perturbed solution (s')
-      sBestLine;  // local optimum of the perturbed solution (s'')
+  TSol sBest;     // best solution of the E-ILS (s*)
+  TSol sLine;     // perturbed solution (s')
+  TSol sBestLine; // local optimum of the perturbed solution (s'')
 
   double betaMin = 0.10;
   double betaMax = 0.20;
@@ -51,8 +51,7 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
   int improv = 0;
 
   float currentTime = 0.0f;
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   int dim = solver.getProblemDimension();
   std::vector<int> RKorder(dim);
@@ -108,8 +107,7 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
   RVND(sBest, solver, runData.strategy, RKorder);
   UpdatePoolSolutions(sBest, method, runData.debug, runData.poolUpdateMethod);
 
-  end_timeMH = get_time_in_seconds();
-  currentTime = static_cast<float>(end_timeMH - start_timeMH);
+  currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
 
   bool firstCycle = true;
   double lastNM_time = 0.0;
@@ -201,10 +199,9 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
     }
 
     // Deterministic condition to call Nelder-Mead
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       double bestOFV = sBest.ofv;
       NelderMeadSearch(sBest, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
@@ -245,8 +242,7 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

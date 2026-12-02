@@ -16,12 +16,12 @@ namespace rkolib::mh {
 
 using namespace rkolib::core;
 
-enum {
-  ILS_ACCEPT_RANDOM_WALK = 0,
-  ILS_ACCEPT_BETTER = 1,
-  ILS_ACCEPT_RESTART = 2
+enum class IlsAcceptPolicy {
+  kRandomWalk = 0,
+  kBetter = 1,
+  kRestart = 2
 };
-static constexpr int ILS_ACCEPT = ILS_ACCEPT_RESTART;
+static constexpr IlsAcceptPolicy kIlsAccept = IlsAcceptPolicy::kRestart;
 static constexpr int ILS_MAX_NO_IMPROV = 10;
 
 void ILS(const TRunData &runData, RkoSolver &solver) {
@@ -29,10 +29,10 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
   int Iter = 0;
   int IterImprov = 0;
 
-  TSol sCurrent, // current solution (accepted local optimum)
-      sBest,     // best solution found by the ILS
-      sLine,     // perturbed solution
-      sBestLine; // local optimum of the perturbed solution
+  TSol sCurrent;  // current solution (accepted local optimum)
+  TSol sBest;     // best solution found by the ILS
+  TSol sLine;     // perturbed solution
+  TSol sBestLine; // local optimum of the perturbed solution
 
   double betaMin = 0.0;
   double betaMax = 0.0;
@@ -40,8 +40,7 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
   float currentTime = 0.0f;
   int improv = 0;
 
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   int dim = solver.getProblemDimension();
   std::vector<int> RKorder(dim);
@@ -97,8 +96,7 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
   // Search starts from the initial local optimum
   sCurrent = sBest;
 
-  end_timeMH = get_time_in_seconds();
-  currentTime = static_cast<float>(end_timeMH - start_timeMH);
+  currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
 
   double lastNM_time = 0.0;
   const double tauMinNM_sec =
@@ -144,9 +142,9 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
 
     // Acceptance criterion for sCurrent
     bool accept = false;
-    if (ILS_ACCEPT == ILS_ACCEPT_RANDOM_WALK) {
+    if (kIlsAccept == IlsAcceptPolicy::kRandomWalk) {
       accept = true;
-    } else if (ILS_ACCEPT == ILS_ACCEPT_BETTER) {
+    } else if (kIlsAccept == IlsAcceptPolicy::kBetter) {
       accept = (sBestLine.ofv < sCurrent.ofv);
     } else {
       accept = (sBestLine.ofv < sCurrent.ofv) ||
@@ -154,7 +152,8 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
     }
 
     if (accept) {
-      if (sBestLine.ofv < sCurrent.ofv || ILS_ACCEPT == ILS_ACCEPT_RESTART) {
+      if (sBestLine.ofv < sCurrent.ofv ||
+          kIlsAccept == IlsAcceptPolicy::kRestart) {
         IterImprov = Iter;
       }
       sCurrent = sBestLine;
@@ -176,8 +175,8 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
 
     // Deterministic condition to call Nelder-Mead (on sCurrent)
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       double currentOFV = sCurrent.ofv;
       NelderMeadSearch(sCurrent, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
@@ -208,8 +207,7 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

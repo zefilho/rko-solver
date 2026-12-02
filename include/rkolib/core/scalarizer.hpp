@@ -121,7 +121,7 @@ public:
             }
         }
 
-        std::vector<double> d(n, 0.0);
+        std::vector d(n, 0.0);
         double sum = 0.0;
         for (size_t i = 0; i < n; ++i) {
             double val = s.objs[i];

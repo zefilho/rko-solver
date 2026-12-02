@@ -38,7 +38,7 @@ static void AcceptNeighborhoodSolution(core::TSol &s, core::TSol &sBest,
                 << step.iter << ": ofv=" << sBest.ofv << std::endl;
     }
 
-    UpdatePoolSolutions(sBestLine, step.method, static_cast<int>(runData.debug),
+    UpdatePoolSolutions(sBestLine, step.method, runData.debug,
                         runData.poolUpdateMethod);
   }
 }
@@ -53,15 +53,14 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   int kMax = 0;         // number of neighborhood strutures
   double betaMin = 0.0; // intensity of perturbation
 
-  TSol s,        // current solution
-      sBest,     // best solution of VNS
-      sLine,     // neighborhood solution
-      sBestLine; // best neighborhood solution
+  TSol s;         // current solution
+  TSol sBest;     // best solution of VNS
+  TSol sLine;     // neighborhood solution
+  TSol sBestLine; // best neighborhood solution
 
   float currentTime = 0; // computational time of the search process
 
-  double start_timeMH = get_time_in_seconds(); // start computational time
-  double end_timeMH = get_time_in_seconds();   // end computational time
+  const double start_timeMH = get_time_in_seconds(); // start computational time
 
   std::vector<int> RKorder(
       solver.getProblemDimension()); // define a order for the neighors
@@ -81,11 +80,9 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
 
   const double math_eps = 1e-9; // security margin for floating point denominator
   double delta = 0.0; // variance used to update the parameters of the Q-Learning method
-  float epsilon_max = 1.0; // maximum epsilon
-  float epsilon_min = 0.1; // minimum epsilon
-  int restartEpsilon = 1;  // number of restart epsilon
-  int st = 0;              // current state
-  int at = 0;              // current action
+  const float epsilon_min = 0.1; // minimum epsilon
+  int st = 0;                    // current state
+  int at = 0;                    // current action
 
   // ** read file with parameter values
   numPar = 2;
@@ -108,8 +105,6 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
     CreateStates(parameters, numStates, numPar, S);
     LoadQTable(S, method);
 
-    restartEpsilon = 1;
-    epsilon_max = 1.0;
     epsilon = 0.95;
     delta = 0.0;
 
@@ -189,14 +184,14 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
 
       // s*' <- local search (s')
       sBestLine = sLine;
-      RVND(sBestLine, solver, static_cast<int>(runData.strategy), RKorder);
+      RVND(sBestLine, solver, runData.strategy, RKorder);
 
       // s <- acceptance criterion (s,s*', historico)
       AcceptNeighborhoodSolution(s, sBest, sBestLine, step, runData);
 
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-      const double deltaT_NM = currentTime - lastNM_time;
-      if ((step.iter_improv && deltaT_NM >= tauMinNM_sec) ||
+      if (const double deltaT_NM = currentTime - lastNM_time;
+          (step.iter_improv && deltaT_NM >= tauMinNM_sec) ||
           (deltaT_NM >= tauMaxNM_sec)) {
         NelderMeadSearch(s, solver);
         currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
@@ -214,7 +209,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
                 << step.iter << ": ofv=" << sBest.ofv << std::endl;
           }
 
-          UpdatePoolSolutions(sBest, method, static_cast<int>(runData.debug),
+          UpdatePoolSolutions(sBest, method, runData.debug,
                               runData.poolUpdateMethod);
         }
       }
@@ -223,8 +218,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
         cycleImprov = 1;
       }
 
-      end_timeMH = get_time_in_seconds();
-      currentTime = static_cast<float>(end_timeMH - start_timeMH);
+      currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
     }
     Iter = step.iter;
     IterMelhora = step.iter_melhora;

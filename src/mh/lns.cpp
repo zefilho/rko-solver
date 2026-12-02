@@ -169,7 +169,7 @@ RunLnsCoolingCycle(TSol &s, TSol &sBest, LnsConfig &cfg, LnsRunState &state,
         static_cast<int>(cfg.beta_max * solver.getProblemDimension()));
     intensity = std::clamp(intensity, 1, solver.getProblemDimension());
 
-    std::shuffle(state.rk_order.begin(), state.rk_order.end(), SOLVER_RNG);
+    std::ranges::shuffle(state.rk_order, SOLVER_RNG);
 
     if (!RepairSolution(sLine, intensity, state.rk_order, F, solver, runData)) {
       return false;
@@ -179,8 +179,8 @@ RunLnsCoolingCycle(TSol &s, TSol &sBest, LnsConfig &cfg, LnsRunState &state,
 
     state.current_time =
         static_cast<float>(get_time_in_seconds() - state.start_time_mh);
-    const double deltaT_NM = state.current_time - state.last_nm_time;
-    if ((state.improv && deltaT_NM >= cfg.tau_min_nm_sec) ||
+    if (const double deltaT_NM = state.current_time - state.last_nm_time;
+        (state.improv && deltaT_NM >= cfg.tau_min_nm_sec) ||
         (deltaT_NM >= cfg.tau_max_nm_sec)) {
       NelderMeadSearch(s, solver);
       state.current_time =
@@ -235,7 +235,8 @@ void LNS(const TRunData &runData, RkoSolver &solver) {
   double betaMax = 0.0; // maximum perturbation
   int reanneling = 0;   // reanneling flag
 
-  TSol s, sBest;
+  TSol s;
+  TSol sBest;
 
   float currentTime = 0;
   int improv = 0;

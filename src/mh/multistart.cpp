@@ -18,8 +18,7 @@ void MultiStart(const rkolib::core::TRunData &runData,
 
   float currentTime = 0; // computational time of the search process
 
-  double start_timeMH = get_time_in_seconds(); // start computational time
-  double end_timeMH = get_time_in_seconds();   // end computational time
+  const double start_timeMH = get_time_in_seconds(); // start computational time
 
   if (runData.debug > 0) {
     std::cout << "[DEBUG][MH] MultiStart iniciado." << std::endl;
@@ -54,8 +53,7 @@ void MultiStart(const rkolib::core::TRunData &runData,
     IterT++;
 
     // terminate the evolutionary process in MAXTIME
-    end_timeMH = get_time_in_seconds();
-    currentTime = (float)(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.debug > 0) {

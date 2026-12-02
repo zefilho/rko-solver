@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <vector>
 
 #include "rkolib/core/method.hpp"
@@ -13,13 +14,13 @@ namespace rkolib::mh {
 
 using namespace rkolib::core;
 
-enum PRType {
-  PR_ONE_WAY = 0,
-  PR_BACK_FORTH = 1,
-  PR_MIXED = 2,
-  PR_GRAPR = 3,
-  PR_TRUNCATED = 4,
-  PR_EXTERNAL = 5
+enum class PRType {
+  kOneWay = 0,
+  kBackForth = 1,
+  kMixed = 2,
+  kGrapr = 3,
+  kTruncated = 4,
+  kExternal = 5
 };
 
 static constexpr double IPR_TRUNC_FRAC = 0.5; // truncated PR: fraction of path explored
@@ -83,8 +84,9 @@ static int IPRSelectMove(const TSol &s, const TSol &guide,
       }
     }
   } else {
-    std::sort(order.begin(), order.end(),
-              [&neigh](int x, int y) { return neigh[x].ofv < neigh[y].ofv; });
+    std::ranges::sort(order, [&neigh](int x, int y) {
+      return neigh[x].ofv < neigh[y].ofv;
+    });
 
     int rclSize = std::max(1, static_cast<int>(std::ceil(IPR_RCL_FRAC * numCand)));
     pick = order[irandomico(0, rclSize - 1)];
@@ -147,7 +149,7 @@ static TSol IPRPathMixed(const TSol &atual, const TSol &guia, int blockSize,
   bool forward = true;
   while (cand.size() > 1) {
     TSol *I = forward ? &sA : &sB;
-    TSol *G = forward ? &sB : &sA;
+    const TSol *G = forward ? &sB : &sA;
 
     int pick = IPRSelectMove(*I, *G, cand, blockSize, n, false, false, sNext, solver);
 
@@ -175,15 +177,14 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
   const char *method = "IPR";
 
   float currentTime = 0.0f;
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   TSol bestIPR;
   bestIPR.ofv = std::numeric_limits<double>::infinity();
 
   // Parâmetros offline padrão
   double alphaBlock = 0.10;
-  int typePR = PR_ONE_WAY;
+  PRType typePR = PRType::kOneWay;
 
   // Parâmetros do Q-Learning
   std::vector<TState> S;
@@ -202,8 +203,12 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
   // Espaço de estados ordenado: alpha x typePR (3 x 6 = 18 estados)
   std::vector<std::vector<double>> parameters(numPar);
   parameters[0] = {0.05, 0.10, 0.20};
-  parameters[1] = {PR_ONE_WAY, PR_BACK_FORTH, PR_MIXED,
-                   PR_GRAPR,   PR_TRUNCATED,  PR_EXTERNAL};
+  parameters[1] = {static_cast<double>(PRType::kOneWay),
+                   static_cast<double>(PRType::kBackForth),
+                   static_cast<double>(PRType::kMixed),
+                   static_cast<double>(PRType::kGrapr),
+                   static_cast<double>(PRType::kTruncated),
+                   static_cast<double>(PRType::kExternal)};
 
   if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
@@ -216,7 +221,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
     iCurr = st;
     if (!S.empty()) {
       alphaBlock = S[iCurr].par[0];
-      typePR = static_cast<int>(std::lround(S[iCurr].par[1]));
+      typePR = static_cast<PRType>(std::lround(S[iCurr].par[1]));
     }
   }
 
@@ -233,9 +238,10 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
 
     #pragma omp critical(pool_lock)
     {
-      int poolSize = static_cast<int>(SOLVER_POOL.size());
-      if (poolSize >= 2) {
-        int k1, k2;
+      if (const int poolSize = static_cast<int>(SOLVER_POOL.size());
+          poolSize >= 2) {
+        int k1 = 0;
+        int k2 = 0;
         do {
           k1 = irandomico(0, poolSize - 1);
           k2 = irandomico(0, poolSize - 1);
@@ -249,8 +255,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
 
     // Aguarda o pool ter ao menos 2 soluções sem encerrar a thread
     if (!pool_ok) {
-      end_timeMH = get_time_in_seconds();
-      currentTime = static_cast<float>(end_timeMH - start_timeMH);
+      currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
       continue;
     }
 
@@ -265,55 +270,55 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
       if (at >= 0 && at < static_cast<int>(S[st].Ai.size())) {
         iCurr = S[st].Ai[at];
         alphaBlock = S[iCurr].par[0];
-        typePR = static_cast<int>(std::lround(S[iCurr].par[1]));
+        typePR = static_cast<PRType>(std::lround(S[iCurr].par[1]));
       }
     }
 
-    int blockSize = std::max(1, static_cast<int>(n * alphaBlock));
-    int numBlock = (n + blockSize - 1) / blockSize;
-    int numDiff = static_cast<int>(
+    const int blockSize = std::max(1, static_cast<int>(n * alphaBlock));
+    const int numBlock = (n + blockSize - 1) / blockSize;
+    const int numDiff = static_cast<int>(
         IPRDifferentBlocks(atual, guia, blockSize, numBlock, n).size());
 
     TSol bestPath = atual;
     bestPath.ofv = std::numeric_limits<double>::infinity();
 
     if (numDiff > 0) {
+      using enum PRType;
       switch (typePR) {
-      case PR_ONE_WAY:
+      case kOneWay:
         bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
                                  false, false, runData, solver, start_timeMH);
         break;
-      case PR_BACK_FORTH: {
-        TSol xF = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
-                                false, false, runData, solver, start_timeMH);
+      case kBackForth: {
+        const auto xF = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
+                                      false, false, runData, solver, start_timeMH);
         if (!IPRTimeIsOver(runData, start_timeMH)) {
-          TSol xB = IPRPathOneWay(guia, atual, blockSize, numBlock, numDiff,
-                                  false, false, runData, solver, start_timeMH);
+          const auto xB = IPRPathOneWay(guia, atual, blockSize, numBlock, numDiff,
+                                        false, false, runData, solver, start_timeMH);
           bestPath = (xF.ofv <= xB.ofv) ? xF : xB;
         } else {
           bestPath = xF;
         }
         break;
       }
-      case PR_MIXED:
+      case kMixed:
         bestPath = IPRPathMixed(atual, guia, blockSize, numBlock, runData,
                                 solver, start_timeMH);
         break;
-      case PR_GRAPR:
+      case kGrapr:
         bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
                                  false, true, runData, solver, start_timeMH);
         break;
-      case PR_TRUNCATED: {
-        int maxSteps = std::max(1, static_cast<int>(std::ceil(IPR_TRUNC_FRAC * numDiff)));
+      case kTruncated: {
+        const int maxSteps =
+            std::max(1, static_cast<int>(std::ceil(IPR_TRUNC_FRAC * numDiff)));
         bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, maxSteps,
                                  false, false, runData, solver, start_timeMH);
         break;
       }
-      case PR_EXTERNAL:
+      case kExternal:
         bestPath = IPRPathOneWay(atual, guia, blockSize, numBlock, numDiff,
                                  true, false, runData, solver, start_timeMH);
-        break;
-      default:
         break;
       }
     }
@@ -330,8 +335,10 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
         bestIPR = bestPath;
 
         if (runData.debug > 0) {
-          std::cout << "[DEBUG][MH] IPR (type=" << typePR << ", alpha=" << alphaBlock
-                    << ") encontrou nova melhor solucao: ofv=" << bestIPR.ofv << std::endl;
+          std::cout << "[DEBUG][MH] IPR (type=" << static_cast<int>(typePR)
+                    << ", alpha=" << alphaBlock
+                    << ") encontrou nova melhor solucao: ofv=" << bestIPR.ofv
+                    << std::endl;
         }
       }
       UpdatePoolSolutions(bestPath, method, runData.debug, runData.poolUpdateMethod);
@@ -343,8 +350,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

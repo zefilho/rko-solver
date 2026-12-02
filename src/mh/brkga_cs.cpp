@@ -126,7 +126,7 @@ static void UpdatePopulationSize(int p, double pe, double pm, double rhoe,
     solver.decodeSolution(Pop[k]);
   }
 
-  std::sort(Pop.begin(), Pop.end(), sortByFitness);
+  std::ranges::sort(Pop, sortByFitness);
 
   PopInter.clear();
   PopInter.resize(p);
@@ -176,19 +176,16 @@ static void LP(const std::vector<std::vector<std::pair<int, double>>> &listaAres
 
   while (movimentos) {
     movimentos = 0;
-    std::shuffle(ordemVisita.begin(), ordemVisita.end(), g);
+    std::ranges::shuffle(ordemVisita, g);
 
-    for (std::vector<int>::size_type idVertice = 0;
-         idVertice < ordemVisita.size(); idVertice++) {
-      int u = ordemVisita[idVertice];
-
+    for (const int u : ordemVisita) {
       std::map<int, double> totalLabels;
       for (const auto &edge : listaArestas[u]) {
-        int labelVizinho = label[edge.first];
+        const int labelVizinho = label[edge.first];
         totalLabels[labelVizinho] += edge.second;
       }
 
-      int melhorLabel = GetBestNeighborLabel(label[u], totalLabels);
+      const int melhorLabel = GetBestNeighborLabel(label[u], totalLabels);
       if (melhorLabel != label[u]) {
         label[u] = melhorLabel;
         movimentos = 1;
@@ -202,28 +199,21 @@ static void LP(const std::vector<std::vector<std::pair<int, double>>> &listaAres
 // -------------------------------------------------------------------------
 static void PromisingLP(int p, double pe, std::vector<int> &label,
                         std::vector<int> &promising) {
-  int Tpe = (int)(p * pe);
+  const int Tpe = static_cast<int>(p * pe);
   std::vector<int> grupos;
 
   for (int i = 0; i < Tpe; i++) {
-    bool found = false;
-    for (unsigned int j = 0; j < grupos.size(); j++) {
-      if (label[i] == grupos[j]) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      grupos.push_back(label[i]);
+    if (std::ranges::find(grupos, label[i]) == grupos.end()) {
+      grupos.emplace_back(label[i]);
     }
   }
 
-  for (unsigned int j = 0; j < grupos.size(); j++) {
+  for (const int grupo : grupos) {
     int numTry = 0;
     while (numTry < Tpe * 2) {
       numTry++;
-      int pos = irandomico(0, Tpe - 1);
-      if (label[pos] == grupos[j]) {
+      const int pos = irandomico(0, Tpe - 1);
+      if (label[pos] == grupo) {
         promising[pos] = 1;
         break;
       }
@@ -384,8 +374,7 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
   std::vector<TSol> PopInter; // intermediary population
   TSol bestInd;               // best solution of the BRKGA-CS
 
-  double start_timeMH = get_time_in_seconds(); // start computational time
-  double end_timeMH = get_time_in_seconds();   // end computational time
+  const double start_timeMH = get_time_in_seconds(); // start computational time
 
   int numGenerations = 0; // number of generations
   int bestGeneration = 0; // generation in which found the best solution
@@ -464,7 +453,7 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
     }
   }
 
-  std::sort(Pop.begin(), Pop.end(), sortByFitness);
+  std::ranges::sort(Pop, sortByFitness);
 
   double lastNM_time = 0.0;
   const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
@@ -534,8 +523,8 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
     }
 
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       NelderMeadSearch(Pop[0], solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
       lastNM_time = currentTime;
@@ -590,8 +579,7 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
       delta = ls_state.delta;
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = (float)(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

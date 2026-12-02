@@ -154,16 +154,14 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
   std::vector<TSol> Pbest;           // best solutions
   std::vector<std::vector<float>> V; // particle velocity
 
-  TSol Gbest;               // global best solution
-  double bestOFcurrent = 0; // best ofv found in the current generation
+  TSol Gbest; // global best solution
 
   int numGenerations = 0; // number of generations
   float currentTime = 0;  // computational time of the search process
   int bestGeneration = 0; // number of generation that found the best solution
   int improv = 0;         // improvement flag
 
-  double start_timeMH = get_time_in_seconds(); // start computational time
-  double end_timeMH = get_time_in_seconds();   // end computational time
+  const double start_timeMH = get_time_in_seconds(); // start computational time
 
   std::vector<int> RKorder(solver.getProblemDimension());
   std::iota(RKorder.begin(), RKorder.end(), 0);
@@ -180,7 +178,6 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
   double df = 0;         // discount factor
   double R = 0;          // reward
 
-  const double math_eps = 1e-9;
   double delta = 0.0;
   int st = 0;
   int at = 0;
@@ -302,8 +299,8 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     }
 
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    const double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       TSol sNM = swarm.g_best;
       NelderMeadSearch(sNM, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
@@ -348,8 +345,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

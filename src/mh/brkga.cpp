@@ -3,7 +3,9 @@
 #include "rkolib/core/method.hpp"
 #include "rkolib/core/qlearning.hpp"
 #include "rkolib/core/solver.hpp"
+#include <algorithm>
 #include <cstdlib>
+#include <ranges>
 
 namespace rkolib::mh {
 
@@ -41,7 +43,7 @@ static TSol PUX(int eliteSize, int popSize, double rhoe,
 // -------------------------------------------------------------------------
 // Method: UpdatePopSize
 // -------------------------------------------------------------------------
-static void UpdatePopSize(int p, double pe, double pm, double rhoe,
+static void UpdatePopSize(int p, double pe, double rhoe,
                           std::vector<TSol> &Pop, std::vector<TSol> &PopInter,
                           RkoSolver &solver) {
   int oldPsize = (int)Pop.size();
@@ -84,7 +86,7 @@ static void UpdatePopSize(int p, double pe, double pm, double rhoe,
     solver.decodeSolution(Pop[k]);
   }
 
-  std::sort(Pop.begin(), Pop.end(), sortByFitness);
+  std::ranges::sort(Pop, sortByFitness);
 }
 
 struct BrkgaCrossoverParams {
@@ -156,12 +158,10 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
   TSol bestInd;               // best individual found in past generation
 
   int numGenerations = 0; // number of generations
-  int bestGeneration = 0; // generation in which found the best solution
   float currentTime = 0;  // computational time of the search process
   int improv = 0;         // improvement flag
 
-  double start_timeMH = get_time_in_seconds(); // start computational time
-  double end_timeMH = get_time_in_seconds();   // end computational time
+  const double start_timeMH = get_time_in_seconds(); // start computational time
 
   std::vector<int> RKorder(solver.getProblemDimension());
   std::iota(RKorder.begin(), RKorder.end(), 0);
@@ -178,7 +178,6 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
   double df = 0;         // discount factor
   double R = 0;          // reward
 
-  const double math_eps = 1e-9;
   double delta = 0.0;
   int st = 0;
   int at = 0;
@@ -228,7 +227,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     PopInter[i] = Pop[i];
   }
 
-  std::sort(Pop.begin(), Pop.end(), sortByFitness);
+  std::ranges::sort(Pop, sortByFitness);
   bestInd = Pop[0];
 
   double lastNM_time = 0.0;
@@ -256,7 +255,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
         pm = S[iCurr].par[2];
         rhoe = S[iCurr].par[3];
 
-        UpdatePopSize(p, pe, pm, rhoe, Pop, PopInter, solver);
+        UpdatePopSize(p, pe, rhoe, Pop, PopInter, solver);
       }
     }
 
@@ -277,13 +276,13 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     TSol bestOff;
     bestOff.ofv = std::numeric_limits<double>::infinity();
 
-    const BrkgaCrossoverParams cross_params{
-        .elite_count = eliteCount,
-        .crossover_limit = crossoverLimit,
-        .pop_size = p,
-        .rhoe = rhoe,
-    };
-    if (!GenerateOffspring(cross_params, PopInter, Pop, bestOff, solver,
+    if (const BrkgaCrossoverParams cross_params{
+            .elite_count = eliteCount,
+            .crossover_limit = crossoverLimit,
+            .pop_size = p,
+            .rhoe = rhoe,
+        };
+        !GenerateOffspring(cross_params, PopInter, Pop, bestOff, solver,
                            runData)) {
       break;
     }
@@ -298,7 +297,6 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     std::ranges::sort(Pop, sortByFitness);
 
     if (Pop[0].ofv < bestInd.ofv) {
-      bestGeneration = numGenerations;
       improv = 1;
       delta = std::max(delta, ComputeDelta(bestInd.ofv, Pop[0].ofv));
       bestInd = Pop[0];
@@ -312,14 +310,13 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     }
 
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       NelderMeadSearch(Pop[0], solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
       lastNM_time = currentTime;
 
       if (Pop[0].ofv < bestInd.ofv) {
-        bestGeneration = numGenerations;
         improv = 1;
         delta = std::max(delta, ComputeDelta(bestInd.ofv, Pop[0].ofv));
         bestInd = Pop[0];
@@ -347,8 +344,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = (float)(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

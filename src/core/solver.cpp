@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -296,9 +297,11 @@ void RkoSolver::loadProblemData() {
                                 config_.problem_lib_path);
   }
 
-  create_func = reinterpret_cast<CreateProblemFn>(
+  static_assert(sizeof(FARPROC) == sizeof(CreateProblemFn));
+  static_assert(sizeof(FARPROC) == sizeof(DestroyProblemFn));
+  create_func = std::bit_cast<CreateProblemFn>(
       GetProcAddress(static_cast<HMODULE>(lib_handle_), "create_problem"));
-  destroy_func = reinterpret_cast<DestroyProblemFn>(
+  destroy_func = std::bit_cast<DestroyProblemFn>(
       GetProcAddress(static_cast<HMODULE>(lib_handle_), "destroy_problem"));
 #else
   lib_handle_ = dlopen(config_.problem_lib_path.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -307,10 +310,11 @@ void RkoSolver::loadProblemData() {
                                 std::string(dlerror()));
   }
 
-  create_func =
-      reinterpret_cast<CreateProblemFn>(dlsym(lib_handle_, "create_problem"));
-  destroy_func = reinterpret_cast<DestroyProblemFn>(
-      dlsym(lib_handle_, "destroy_problem"));
+  static_assert(sizeof(void *) == sizeof(CreateProblemFn));
+  static_assert(sizeof(void *) == sizeof(DestroyProblemFn));
+  create_func = std::bit_cast<CreateProblemFn>(dlsym(lib_handle_, "create_problem"));
+  destroy_func =
+      std::bit_cast<DestroyProblemFn>(dlsym(lib_handle_, "destroy_problem"));
 #endif
 
   if (!create_func || !destroy_func) {
@@ -416,7 +420,7 @@ void RkoSolver::run() {
   utils::WriteConvergenceLog(state_.convergence_history, "results");
 }
 
-void RkoSolver::validateConfiguration() {
+void RkoSolver::validateConfiguration() const {
   if (num_active_methods_ == 0) {
     throw core::ConfigurationException("No optimization method selected.");
   }
@@ -481,9 +485,7 @@ void RkoSolver::executeParallelMethods(double startTime,
       { ctx.resetStopFlag(); }
 #pragma omp barrier
 
-      const int tid = omp_get_thread_num();
-
-      if (tid < num_active_methods_) {
+      if (const int tid = omp_get_thread_num(); tid < num_active_methods_) {
         try {
           getActiveFunction(tid)(config_.run_data, *this);
         } catch (const core::RkoSolverException &e) {
@@ -505,8 +507,8 @@ void RkoSolver::executeParallelMethods(double startTime,
       {
         syncReferencePointsAndPool(&bestSolutionRun);
 
-        const core::TSol ctx_best = ctx.getBestSolution();
-        if (ctx_best.ofv < bestSolutionRun.ofv) {
+        if (const auto ctx_best = ctx.getBestSolution();
+            ctx_best.ofv < bestSolutionRun.ofv) {
           bestSolutionRun = ctx_best;
 
           const double current_time = omp_get_wtime() - startTime;
@@ -589,7 +591,7 @@ void RkoSolver::computeFinalStatistics() {
   }
 }
 
-void RkoSolver::displayResults() {
+void RkoSolver::displayResults() const {
   std::cout << "\n\n╔════════════════════════════════════════════════════════╗\n"
             << "║                    RESULTS SUMMARY                     ║\n"
             << "╚════════════════════════════════════════════════════════╝\n";
@@ -620,7 +622,7 @@ void RkoSolver::displayResults() {
   utils::PrintPoolSolutions(ctx.getPool(), getProblemDimension());
 }
 
-void RkoSolver::cleanup() {}
+void RkoSolver::cleanup() const {}
 
 // -------------------------------------------------------------------------
 // EVALUATION CORE

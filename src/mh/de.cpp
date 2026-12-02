@@ -170,8 +170,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
   int bestGeneration = 0;
   int improv = 0;
 
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   std::vector<int> RKorder(solver.getProblemDimension());
   std::iota(RKorder.begin(), RKorder.end(), 0);
@@ -291,8 +290,8 @@ void DE(const TRunData &runData, RkoSolver &solver) {
 
     // Deterministic condition to call Nelder-Mead
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
-    double deltaT_NM = currentTime - lastNM_time;
-    if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+    if (const double deltaT_NM = currentTime - lastNM_time;
+        (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
       double bestOFV = bestInd.ofv;
       NelderMeadSearch(bestInd, solver);
       currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
@@ -331,8 +330,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    currentTime = static_cast<float>(end_timeMH - start_timeMH);
+    currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

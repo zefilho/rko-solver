@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <ranges>
 #include <vector>
 
 #include "rkolib/core/method.hpp"
@@ -48,7 +49,7 @@ static void LineSearch(TSol s, float h, int i, double &bestZ, double &bestF,
     q = static_cast<int>(rk.size());
   }
 
-  std::shuffle(rk.begin(), rk.end(), SOLVER_RNG);
+  std::ranges::shuffle(rk, SOLVER_RNG);
 
   for (int j = 0; j < q; j++) {
     if (SOLVER_SHOULD_STOP) {
@@ -82,7 +83,7 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
   double intensity = randomico(betaMin, betaMax);
 
   std::iota(UnFixed.begin(), UnFixed.end(), 0);
-  std::shuffle(UnFixed.begin(), UnFixed.end(), SOLVER_RNG);
+  std::ranges::shuffle(UnFixed, SOLVER_RNG);
 
   int numRebuild = std::min(n, static_cast<int>(std::ceil(n * intensity)));
   UnFixed.resize(numRebuild);
@@ -109,11 +110,11 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
     }
 
     chosenRK = UnFixed;
-    std::shuffle(chosenRK.begin(), chosenRK.end(), SOLVER_RNG);
+    std::ranges::shuffle(chosenRK, SOLVER_RNG);
     chosenRK.resize(kMax);
 
-    std::fill(z.begin(), z.end(), 0.0);
-    std::fill(g.begin(), g.end(), std::numeric_limits<double>::infinity());
+    std::ranges::fill(z, 0.0);
+    std::ranges::fill(g, std::numeric_limits<double>::infinity());
 
     for (int k = 0; k < kMax; k++) {
       int i = chosenRK[k];
@@ -134,7 +135,8 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
     }
 
     RCL.clear();
-    double threshold = minG + alpha * (maxG - minG);
+    const double threshold =
+        std::lerp(minG, maxG, static_cast<double>(alpha));
     for (int k = 0; k < kMax; k++) {
       if (g[chosenRK[k]] <= threshold) {
         RCL.push_back(chosenRK[k]);
@@ -145,12 +147,12 @@ static void ConstrutiveGreedyRandomized(TSol &s, float h, float alpha,
       break;
     }
 
-    int kBest = RCL[irandomico(0, static_cast<int>(RCL.size()) - 1)];
+    const int kBest = RCL[irandomico(0, static_cast<int>(RCL.size()) - 1)];
     s.rk[kBest] = z[kBest];
     s.ofv = g[kBest];
 
-    auto it = std::find(UnFixed.begin(), UnFixed.end(), kBest);
-    if (it != UnFixed.end()) {
+    if (const auto it = std::ranges::find(UnFixed, kBest);
+        it != UnFixed.end()) {
       UnFixed.erase(it);
     }
   }
@@ -227,8 +229,8 @@ struct GraspStepState {
 
   step.current_time =
       static_cast<float>(get_time_in_seconds() - step.start_time_mh);
-  const double deltaT_NM = step.current_time - step.last_nm_time;
-  if ((step.improv && deltaT_NM >= step.tau_min_nm_sec) ||
+  if (const double deltaT_NM = step.current_time - step.last_nm_time;
+      (step.improv && deltaT_NM >= step.tau_min_nm_sec) ||
       (deltaT_NM >= step.tau_max_nm_sec)) {
     NelderMeadSearch(s, solver);
     step.current_time =
@@ -266,8 +268,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
 
   float currentTime = 0.0f;
 
-  double start_timeMH = get_time_in_seconds();
-  double end_timeMH = get_time_in_seconds();
+  const double start_timeMH = get_time_in_seconds();
 
   int dim = solver.getProblemDimension();
   std::vector<int> RKorder(dim);
@@ -390,8 +391,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
       UpdateQValue(S, st, at, R, lf, df);
     }
 
-    end_timeMH = get_time_in_seconds();
-    step.current_time = static_cast<float>(end_timeMH - start_timeMH);
+    step.current_time = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
   if (runData.control == 1 && !S.empty()) {

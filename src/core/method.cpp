@@ -27,15 +27,12 @@ bool sortByFitness(const TSol &lhs, const TSol &rhs) {
 }
 
 double randomico(double min, double max) {
-  // Thread-Safe now!
-  // SOLVER_RNG calls getRng(), which uses omp_get_thread_num()
-  std::uniform_real_distribution<double> dist(min, max);
+  std::uniform_real_distribution dist(min, max);
   return dist(SOLVER_RNG);
 }
 
 int irandomico(int min, int max) {
-  // Thread-Safe now!
-  std::uniform_int_distribution<int> dist(min, max);
+  std::uniform_int_distribution dist(min, max);
   return dist(SOLVER_RNG);
 }
 
@@ -193,7 +190,7 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
             s.nameMH = mh;
 
             // ====================================================================
-            // MÉTODO 0: SUBSTITUIÇÃO TÁTICA (Cosseno) OU MONO-OBJETIVO
+            // POLICY 0: TACTICAL REPLACEMENT (COSINE) OR SINGLE-OBJECTIVE
             // ====================================================================
             if (updateMethod == 0 || !is_mo) { 
                 if (s.ofv < SOLVER_POOL.back().ofv) {
@@ -221,7 +218,7 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                 }
             }
             // ====================================================================
-            // MÉTODO 1: NSGA-II (Rank + Crowding Distance)
+            // POLICY 1: NSGA-II (Rank + Crowding Distance)
             // ====================================================================
             else if (updateMethod == 1 && is_mo) {
                 std::vector<core::TSol> combined = SOLVER_POOL;
@@ -334,7 +331,7 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                 }
             }
             // ====================================================================
-            // MÉTODO 2: MEMÓRIA ESPACIAL DA FRONTEIRA (Geometria de Nichos)
+            // POLICY 2: SPATIAL FRONTIER MEMORY (Niche Geometry)
             // ====================================================================
             else if (updateMethod == 2 && is_mo && s.objs.size() >= 2) {
                 
@@ -342,7 +339,8 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                 int capacity = std::max(1, (pool_size + K - 1) / K); 
 
                 // Passo 1: Encontrar Extremos da Fronteira Atual (E0 e E1)
-                int idx_E0 = 0, idx_E1 = 0;
+                int idx_E0 = 0;
+                int idx_E1 = 0;
                 for (int i = 1; i < pool_size; i++) {
                     if (SOLVER_POOL[i].objs[1] < SOLVER_POOL[idx_E0].objs[1]) idx_E0 = i;
                     if (SOLVER_POOL[i].objs[0] < SOLVER_POOL[idx_E1].objs[0]) idx_E1 = i;
@@ -364,7 +362,7 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                         std::ranges::sort(SOLVER_POOL, [](const auto& a, const auto& b) { return a.ofv < b.ofv; });
                     }
                 } 
-                // Fluxo Normal do Método Espacial
+                // Normal flow of Spatial Frontier Policy
                 else {
                     auto calc_signature = [&](double z1, double z2, double& t, double& d, int& R) {
                         double u1 = z1 - E0_z1;
@@ -688,7 +686,7 @@ void SwapLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
   std::shuffle(RKorder.begin(), RKorder.end(), SOLVER_RNG);
   rkolib::core::TSol sBest = s;
   const float rate = 1.0f;
-  const int n = static_cast<int>(solver.getProblemDimension());
+  const int n = solver.getProblemDimension();
   const int limitI = static_cast<int>((n - 1) * rate);
   const int limitJ = static_cast<int>(n * rate);
 
