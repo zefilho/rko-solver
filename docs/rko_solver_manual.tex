@@ -130,7 +130,7 @@ O paradigma \textbf{Random-Key Optimizer (RKO)}~\cite{chaves2025rko,bean1994rkga
 Diferentemente de implementações monolíticas em que cada novo problema exige recompilar todo o solver, o \texttt{rko-solver} divide o sistema em dois binários independentes:
 \begin{enumerate}[leftmargin=*]
   \item \textbf{Motor Central (\texttt{rkosolver} + \texttt{librkolib.a})}: Compilado uma única vez em C++20. Gerencia leitura de parâmetros YAML/CLI, threads OpenMP, 15 meta-heurísticas registradas independentes do problema (14 ativas por padrão no \texttt{config.yaml} mais \texttt{MultiStart}), buscas locais no espaço $[0,1)^n$, escalarização multiobjetivo, Q-Learning e exportação de resultados.
-  \item \textbf{Plugin do Problema (\texttt{.so} no Linux / \texttt{.dll} no Windows)}: Biblioteca compartilhada carregada em tempo de execução via \texttt{dlopen}/\texttt{dlsym} (ou \texttt{LoadLibrary}/\texttt{GetProcAddress}) que implementa a interface abstrata \texttt{rkolib::core::IProblem}.
+  \item \textbf{Plugin do Problema (\texttt{.so} no Linux / \texttt{.dll} no Windows)}: Biblioteca compartilhada carregada em tempo de execução via \texttt{dlopen}/\texttt{dlsym} (com conversão segura de símbolos via \texttt{std::bit\_cast} em C++20) ou \texttt{LoadLibrary}/\texttt{GetProcAddress}, implementando a interface abstrata \texttt{rkolib::core::IProblem}.
 \end{enumerate}
 
 \begin{figure}[htbp]
@@ -189,6 +189,19 @@ struct TRunData {
     float tauMaxNM = 0.20f;   // Fracao maxima de MAXTIME sem chamada Nelder-Mead
 };
 \end{lstlisting}
+
+\subsection{Arquitetura C++20 HPC: \texttt{SolverConfig}/\texttt{SolverState} e Hierarquia de Exceções}
+
+Seguindo as diretrizes de engenharia de software para HPC em C++20 (compilação limpa com zero avisos sob \texttt{-Wall -Wextra}), o orquestrador \texttt{rkolib::RkoSolver} separa estritamente sua configuração de inicialização (\texttt{SolverConfig}) de seu estado mutável de execução (\texttt{SolverState}), reduzindo o número de campos diretos da classe de 27 para 9. Todas as interfaces internas e utilitários de IO (\texttt{RunResultSummary}) adotam vistas não proprietárias (\texttt{std::span<const T>}, \texttt{std::string\_view}), caminhos tipados (\texttt{std::filesystem::path}), algoritmos de \texttt{<ranges>}, atributos \texttt{[[nodiscard]]} em acessores e funções de custo, além de \emph{Parameter Objects} nas meta-heurísticas garantindo no máximo 7 parâmetros por função auxiliar.
+
+Para tratamento de erros com segurança de tipos e sem acoplar os plugins dinâmicos à biblioteca estática \texttt{librkolib.a}, o header \emph{header-only} \texttt{include/rkolib/core/exceptions.hpp} (incluído automaticamente por \texttt{problem.hpp}) define a hierarquia derivada de \texttt{std::runtime\_error} em \texttt{namespace rkolib::core}:
+\begin{itemize}[leftmargin=*, nosep]
+  \item \textbf{\texttt{RkoSolverException}}: classe base para todas as exceções do framework;
+  \item \textbf{\texttt{ConfigurationException}}: erros de sintaxe/validação em YAML ou ausência de meta-heurísticas ativas;
+  \item \textbf{\texttt{PluginException}}: falhas em \texttt{dlopen}/\texttt{LoadLibrary} ou ausência de \texttt{create\_problem}/\texttt{destroy\_problem};
+  \item \textbf{\texttt{ProblemIoException}}: falhas de abertura ou parsing de arquivos de instância nos plugins;
+  \item \textbf{\texttt{PoolException}}: operações inválidas sobre o pool de elite (ex.: leitura de pool vazio).
+\end{itemize}
 
 % =============================================================================
 \section{Concorrência OpenMP, \texttt{SolverContext} e Sincronização Thread-Safe}
@@ -523,7 +536,7 @@ No início da iteração seguinte, \texttt{SetQLParameter} atualiza $\varepsilon
   \text{df} = 0.8,
   \label{eq:setql}
 \end{equation}
-onde $\varepsilon_{\min} = 0.10$ na maioria das MHs ($\varepsilon_{\min} = 0.05$ no $\text{ACO}_{\mathbb{R}}$). O módulo também disponibiliza uma sobrecarga de \emph{Cosine Annealing with Warm Restarts} (passando \texttt{float \&epsilon\_max} por referência para decair $\varepsilon_{\max} \leftarrow \max(\varepsilon_{\min}, \varepsilon_{\max} - 0.1)$ a cada época $T_i = \max(1, \lfloor 0.1 T_{\max} \rfloor)$).
+onde $\varepsilon_{\min} = 0.10$ na maioria das MHs ($\varepsilon_{\min} = 0.05$ no $\text{ACO}_{\mathbb{R}}$). O módulo também disponibiliza uma sobrecarga de \emph{Cosine Annealing with Warm Restarts} encapsulada no \emph{Parameter Object} \texttt{QlCosineSchedule} (\texttt{SetQLParameter(current\_time, max\_time, schedule)}), empregando \texttt{std::numbers::pi} para decair $\varepsilon_{\max} \leftarrow \max(\varepsilon_{\min}, \varepsilon_{\max} - 0.1)$ a cada época $T_i = \max(1, \lfloor 0.1 T_{\max} \rfloor)$, e manipula arquivos via \texttt{std::filesystem::path}.
 
 \subsection{Atualização de Bellman Otimizada e Persistência (\texttt{SaveQTable} / \texttt{LoadQTable})}
 
@@ -567,7 +580,7 @@ Todas as meta-heurísticas residem em \texttt{src/mh/} e seguem a assinatura uni
 Controla 5 parâmetros ($SA_{\max}, \alpha_{\text{SA}}, \beta_{\min}, \beta_{\max}, T_0$). Em cada temperatura $T$, reinicia \texttt{improv = 0} e executa $SA_{\max}$ passos de Metropolis sobre a solução corrente $\mathbf{s}$ com \texttt{ShakeSolution($\beta_{\min}, \beta_{\max}$)}, aceitando movimentos de melhora ($\Delta < 0$) imediatamente ou movimentos de piora com probabilidade $\exp(-\Delta/T)$. Antes da fase de recompensa do Q-Learning e do resfriamento geométrico $T \leftarrow \alpha_{\text{SA}} T$, avalia o gatilho temporal do \texttt{NelderMeadSearch} diretamente sobre $\mathbf{s}$ (marcando \texttt{improv = 1} caso supere \texttt{sBest}). Quando $T \le 10^{-5}$ (\texttt{0.00001}), realiza \emph{reannealing} reiniciando a temperatura em $0.5\,T_0$. Recompensa online: $R=1$ se melhorou \texttt{sBest} na época, ou penalidade proporcional $(f^* - f_{\text{bestEpoch}})/(|f_{\text{bestEpoch}}| + \epsilon)$ caso contrário.
 
 \paragraph{2. Iterated Local Search (\texttt{ILS} --- \texttt{src/mh/ils.cpp}):}
-Controla 2 parâmetros ($\beta_{\min}, \beta_{\max}$). Gera uma solução inicial imediatamente refinada por \texttt{RVND} para inicializar tanto o ótimo local corrente aceito (\texttt{sCurrent}) quanto o recorde global (\texttt{sBest}). A cada iteração, perturba \texttt{sCurrent} via \texttt{ShakeSolution($\beta_{\min}, \beta_{\max}$)} e aplica \texttt{RVND} obtendo \texttt{sBestLine}. Emprega o critério de aceitação com reinício (\texttt{ILS\_ACCEPT\_RESTART}): atualiza $\mathbf{s}_{\text{Current}} \leftarrow \mathbf{s}_{\text{BestLine}}$ se $f(\mathbf{s}_{\text{BestLine}}) < f(\mathbf{s}_{\text{Current}})$ ou após $\text{ILS\_MAX\_NO\_IMPROV} = 10$ iterações sem avanço local ($\text{Iter} - \text{IterImprov} \ge 10$). Em seguida, verifica o gatilho temporal do \texttt{NelderMeadSearch} diretamente sobre \texttt{sCurrent} (renovando \texttt{IterImprov} caso melhore) e aplica recompensa binária $R \in \{0, 1\}$ no Q-Learning.
+Controla 2 parâmetros ($\beta_{\min}, \beta_{\max}$). Gera uma solução inicial imediatamente refinada por \texttt{RVND} para inicializar tanto o ótimo local corrente aceito (\texttt{sCurrent}) quanto o recorde global (\texttt{sBest}). A cada iteração, perturba \texttt{sCurrent} via \texttt{ShakeSolution($\beta_{\min}, \beta_{\max}$)} e aplica \texttt{RVND} obtendo \texttt{sBestLine}. Emprega o critério de aceitação com reinício (\texttt{IlsAcceptPolicy::kRestart} via \texttt{enum class IlsAcceptPolicy}): atualiza $\mathbf{s}_{\text{Current}} \leftarrow \mathbf{s}_{\text{BestLine}}$ se $f(\mathbf{s}_{\text{BestLine}}) < f(\mathbf{s}_{\text{Current}})$ ou após $\text{ILS\_MAX\_NO\_IMPROV} = 10$ iterações sem avanço local ($\text{Iter} - \text{IterImprov} \ge 10$). Em seguida, verifica o gatilho temporal do \texttt{NelderMeadSearch} diretamente sobre \texttt{sCurrent} (renovando \texttt{IterImprov} caso melhore) e aplica recompensa binária $R \in \{0, 1\}$ no Q-Learning.
 
 \paragraph{3. Enhanced Iterated Local Search (\texttt{EILS} --- \texttt{src/mh/eils.cpp}):}
 Controla 3 parâmetros ($\beta_{\min}, \beta_{\max}, N_{\max}$) em 27 estados online. Mantém um ótimo local de elite $\mathbf{s}^*$ (\texttt{sBest}, inicializado com \texttt{RVND}) e organiza a perturbação em ciclos compostos por $L = 5$ níveis determinísticos linearmente interpolados (\texttt{EILS\_NUM\_LEVELS = 5}):
@@ -585,7 +598,7 @@ Controla 2 parâmetros ($k_{\max}, \beta_{\min}$). Na inicialização, amostra \
 Controla 3 parâmetros ($\alpha_{\text{GRASP}}, h_s, h_e$) com 12 estados online (no modo offline sorteia $\alpha_{\text{GRASP}} \sim \mathcal{U}(0.1, 0.9)$ a cada passo). A fase construtiva (\texttt{ConstrutiveGreedyRandomized}) reconstrói iterativamente um subconjunto embaralhado \texttt{UnFixed} de $\lceil n \cdot \mathcal{U}(0.3, 0.7) \rceil$ chaves:
 \begin{itemize}[leftmargin=*]
   \item \textbf{\texttt{LineSearch} em Grade Bidirecional}: Para cada uma das $k_{\max} = \max(2, \lfloor 0.1\,|\text{UnFixed}| \rfloor)$ coordenadas amostradas, gera todos os pontos $s_i \pm \tau h \in [0, 1)$ ($\tau = 1, \dots, \lceil 1/h \rceil$), embaralha a malha via \texttt{SOLVER\_RNG} e avalia $q = \min(|\text{malha}|, \lceil \log_2(\lfloor 1/h \rfloor) \rceil + 1)$ candidatos para obter o melhor valor $z_i$ e custo $g_i$;
-  \item \textbf{Lista Restrita de Candidatos (RCL)}: Forma $\text{RCL} = \{i : g_i \le g_{\min} + \alpha_{\text{GRASP}}(g_{\max} - g_{\min})\}$, sorteia uniformemente $i^* \in \text{RCL}$, fixa $s_{i^*} \leftarrow z_{i^*}$ e remove $i^*$ de \texttt{UnFixed}.
+  \item \textbf{Lista Restrita de Candidatos (RCL)}: Calcula o limiar via \texttt{std::lerp} formando $\text{RCL} = \{i : g_i \le g_{\min} + \alpha_{\text{GRASP}}(g_{\max} - g_{\min})\}$, sorteia uniformemente $i^* \in \text{RCL}$, fixa $s_{i^*} \leftarrow z_{i^*}$ e remove $i^*$ de \texttt{UnFixed}.
 \end{itemize}
 Em \texttt{GraspInnerStep}, a solução construída passa por \texttt{RVND}; se não superar \texttt{sBest}, refina a escala $h \leftarrow h/2$. A solução de trabalho $\mathbf{s}$ aceita melhorias ou movimentos Metropolis com temperatura linear $T = 100(1 - t/(T_{\max}\cdot\text{restart}))$, e o gatilho \texttt{NelderMeadSearch($\mathbf{s}$)} é verificado a cada passo interno $h \ge h_e$, seguido de recompensa binária $R \in \{0, 1\}$ ao final do ciclo de escalas.
 
@@ -597,7 +610,7 @@ Controla 5 parâmetros ($\text{maxNoImp}, \text{tabuTenure}, \text{neighSize}, \
 \begin{itemize}[leftmargin=*]
   \item Avalia $\lfloor n^2 \cdot \text{neighSize} \rfloor$ movimentos candidatos de troca $(i, j)$ entre chaves distintas;
   \item Um par $(i,j)$ é marcado como \textbf{tabu} se $(i,j)$ ou $(j,i)$ constar na \texttt{tabuList} com $\text{iter} < \text{expiration}$, exceto quando satisfaz o \textbf{critério de aspiração} ($f(\mathbf{s}_{\text{viz}}) < f(\mathbf{s}_{\text{Best}})$);
-  \item Aplica o melhor movimento admissível, registra $\{i^*, j^*, \text{iter} + \text{tabuTenure}\}$ limpando mandatos expirados, executa diversificação via \texttt{ShakeSolution} quando $\text{noImp} \ge \text{maxNoImp}$, refina com \texttt{RVND} e avalia o gatilho \texttt{NelderMeadSearch}. Recompensa online: $R = 1.0$ (melhoria) ou $R = -0.01$.
+  \item Aplica o melhor movimento admissível, registra $\{i^*, j^*, \text{iter} + \text{tabuTenure}\}$ limpando mandatos expirados via \texttt{std::erase\_if} (com consulta tabu via \texttt{std::ranges::any\_of}), executa diversificação via \texttt{ShakeSolution} quando $\text{noImp} \ge \text{maxNoImp}$, refina com \texttt{RVND} e avalia o gatilho \texttt{NelderMeadSearch}. Recompensa online: $R = 1.0$ (melhoria) ou $R = -0.01$.
 \end{itemize}
 
 \begin{exemplobox}{Escalonamento de 5 Níveis no EILS e Busca em Linha + RCL no GRASP Contínuo}
@@ -661,12 +674,12 @@ As $m$ novas soluções são fundidas a $T$, retendo-se as $k$ melhores, e o gat
 \paragraph{14. Implicit Path-Relinking (\texttt{IPR} --- \texttt{src/mh/ipr.cpp})~\cite{glover1989tabu}:}
 Opera diretamente sobre pares distintos $(\mathbf{x}^s, \mathbf{x}^g)$ sorteados do \texttt{SOLVER\_POOL} (aguardando cooperativamente caso $|\text{Pool}| < 2$). Dado $\alpha \in \{0.05, 0.10, 0.20\}$, particiona $[0, n)$ em $m = \lceil n/b \rceil = (n + b - 1)/b$ \textbf{blocos contíguos} de tamanho $b = \max(1, \lfloor \alpha n \rfloor)$, onde o bloco $\ell$ cobre $[\ell b,\, \min((\ell+1)b, n))$, identificando o conjunto $\Delta(\mathbf{x}^s, \mathbf{x}^g)$ dos $d$ blocos distintos. O Q-Learning controla online 18 estados ($3\text{ valores de }\alpha \times 6\text{ estratégias}$) com recompensa binária $R = \mathbb{I}[f(\mathbf{x}^*_{\text{path}}) < \min(f(\mathbf{x}^s), f(\mathbf{x}^g))]$:
 \begin{enumerate}[leftmargin=*, nosep]
-  \item \texttt{0 (PR\_ONE\_WAY)}: Caminho interno guloso $\mathbf{x}^s \to \mathbf{x}^g$ em $d-1$ passos.
-  \item \texttt{1 (PR\_BACK\_FORTH)}: Avalia os dois caminhos internos $\mathbf{x}^s \to \mathbf{x}^g$ e $\mathbf{x}^g \to \mathbf{x}^s$, retendo o melhor visitado.
-  \item \texttt{2 (PR\_MIXED)}: Alterna passos gulosos a partir das duas extremidades ($\mathbf{s}_A \to \mathbf{s}_B$ e $\mathbf{s}_B \to \mathbf{s}_A$) até se encontrarem no meio ($|\Delta| = 1$).
-  \item \texttt{3 (PR\_GRAPR)}: Caminho interno \emph{One-way} com escolha gulosa randomizada via RCL de tamanho $\lceil 0.3\,|\Delta| \rceil$.
-  \item \texttt{4 (PR\_TRUNCATED)}: Caminho interno guloso interrompido após $\max(1, \lceil 0.5\, d \rceil)$ movimentos.
-  \item \texttt{5 (PR\_EXTERNAL)}: Caminho \textbf{externo} guloso afastando-se do guia ($x_k \leftarrow \text{clamp}(1.0 - x^g_k,\, 0,\, 0.999999)$) ao longo de todos os $d$ blocos distintos.
+  \item \texttt{0 (PRType::kOneWay)}: Caminho interno guloso $\mathbf{x}^s \to \mathbf{x}^g$ em $d-1$ passos.
+  \item \texttt{1 (PRType::kBackForth)}: Avalia os dois caminhos internos $\mathbf{x}^s \to \mathbf{x}^g$ e $\mathbf{x}^g \to \mathbf{x}^s$, retendo o melhor visitado.
+  \item \texttt{2 (PRType::kMixed)}: Alterna passos gulosos a partir das duas extremidades ($\mathbf{s}_A \to \mathbf{s}_B$ e $\mathbf{s}_B \to \mathbf{s}_A$) até se encontrarem no meio ($|\Delta| = 1$).
+  \item \texttt{3 (PRType::kGrapr)}: Caminho interno \emph{One-way} com escolha gulosa randomizada via RCL de tamanho $\lceil 0.3\,|\Delta| \rceil$.
+  \item \texttt{4 (PRType::kTruncated)}: Caminho interno guloso interrompido após $\max(1, \lceil 0.5\, d \rceil)$ movimentos.
+  \item \texttt{5 (PRType::kExternal)}: Caminho \textbf{externo} guloso afastando-se do guia ($x_k \leftarrow \text{clamp}(1.0 - x^g_k,\, 0,\, 0.999999)$) ao longo de todos os $d$ blocos distintos.
 \end{enumerate}
 
 \paragraph{15. MultiStart (\texttt{MultiStart} --- \texttt{src/mh/multistart.cpp}):}
@@ -737,23 +750,35 @@ A Tabela~\ref{tab:parametros} resume todos os espaços de estados configurados e
 Para resolver um novo problema combinatório sem tocar no código-fonte do motor, basta criar \texttt{problems/bi\_knapsack.cpp} herdando de \texttt{rkolib::core::IProblem} e exportando a fábrica com \texttt{REGISTER\_RKO\_PROBLEM}:
 
 \begin{lstlisting}[language=C++, caption={Exemplo completo de plugin C++20 para o Problema da Mochila Bi-Objetivo (Lucro e Risco).}]
-#include "rkolib/core/problem.hpp"
 #include <algorithm>
 #include <fstream>
 #include <numeric>
+#include <ranges>
 #include <vector>
+
+#include "rkolib/core/problem.hpp"
 
 class BiObjectiveKnapsack : public rkolib::core::IProblem {
 private:
     int n_ = 0;
     double capacity_ = 0.0;
-    std::vector<double> weight_, profit_, risk_;
+    std::vector<double> weight_;
+    std::vector<double> profit_;
+    std::vector<double> risk_;
 
 public:
+    BiObjectiveKnapsack() = default;
+    ~BiObjectiveKnapsack() override = default;
+
     void load(const std::string &filename) override {
         std::ifstream in(filename);
+        if (!in.is_open()) {
+            throw rkolib::core::ProblemIoException("File not found: " + filename);
+        }
         in >> n_ >> capacity_;
-        weight_.resize(n_); profit_.resize(n_); risk_.resize(n_);
+        weight_.resize(n_);
+        profit_.resize(n_);
+        risk_.resize(n_);
         for (int i = 0; i < n_; ++i) {
             in >> weight_[i] >> profit_[i] >> risk_[i];
         }
@@ -763,11 +788,14 @@ public:
         // Ordena os itens em ordem decrescente das chaves aleatorias sol.rk
         std::vector<int> order(n_);
         std::iota(order.begin(), order.end(), 0);
-        std::sort(order.begin(), order.end(),
-                  [&sol](int a, int b) { return sol.rk[a] > sol.rk[b]; });
+        std::ranges::sort(order, [&sol](int a, int b) {
+            return sol.rk[a] > sol.rk[b];
+        });
 
-        double usedW = 0.0, totalProfit = 0.0, totalRisk = 0.0;
-        for (int idx : order) {
+        double usedW = 0.0;
+        double totalProfit = 0.0;
+        double totalRisk = 0.0;
+        for (const int idx : order) {
             // Chave >= 0.5 indica intencao de inserir caso haja capacidade
             if (sol.rk[idx] >= 0.5 && usedW + weight_[idx] <= capacity_) {
                 usedW += weight_[idx];
@@ -782,8 +810,8 @@ public:
         sol.objs = {-totalProfit, totalRisk};
     }
 
-    int getDimension() const override { return n_; }
-    int getNumObjectives() const override { return 2; }
+    [[nodiscard]] int getDimension() const override { return n_; }
+    [[nodiscard]] int getNumObjectives() const override { return 2; }
 };
 
 REGISTER_RKO_PROBLEM(BiObjectiveKnapsack)

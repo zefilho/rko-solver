@@ -33,6 +33,7 @@ flowchart LR
 - **Implicit Path-Relinking (`IPR`) with 6 Strategies**: Contiguous block coverage supporting `One-way`, `Back-and-Forth`, `Mixed`, `GRAPR`, `Truncated`, and `External` trajectories, tuned online by an 18-state Q-Learning controller.
 - **Multi-Objective Optimization & Anti-Drift Sync**: Native support for single- and multi-objective problems with `Tchebycheff`, `WeightedSum`, Ideal/Nadir-normalized `Gini_Coefficient`, and `Lexicographic_MinMax` scalarizers, plus automatic pool re-scalarization whenever reference points shift.
 - **Three Elite Pool Diversity Policies (`poolUpdateMethod`)**: Supports Cosine Similarity tactical replacement (`0`), NSGA-II non-dominated sorting & crowding distance (`1`), and Spatial Frontier Niche Geometry (`2`).
+- **Modern C++20 HPC Engineering & Exception Safety**: Modular `SolverConfig`/`SolverState` separation, header-only `rkolib::core::RkoSolverException` hierarchy, `std::bit_cast` symbol loading, `<ranges>`, `std::span`, `std::string_view`, `std::filesystem::path`, `[[nodiscard]]`, and zero compiler warnings under `-Wall -Wextra`.
 - **Thread-Safe Elite Solution Pool & IO**: Synchronized via `#pragma omp critical(pool_lock)` with 64-byte cache-line-aligned `PaddedRng` generators and comprehensive output logs in `results/`.
 
 ---
@@ -161,12 +162,25 @@ To solve a new problem, implement the `rkolib::core::IProblem` interface:
 2. Include `rkolib/core/problem.hpp` and implement `load()`, `decode(TSol &sol) const`, `getDimension()`, and `getNumObjectives()`:
 
 ```cpp
+#include <fstream>
+#include <string>
+
 #include "rkolib/core/problem.hpp"
 
 class MyProblem : public rkolib::core::IProblem {
+private:
+    int n_ = 0;
+
 public:
+    MyProblem() = default;
+    ~MyProblem() override = default;
+
     void load(const std::string &filename) override {
-        // Read instance data from file
+        std::ifstream file(filename);
+        if (!file.is_open()) {
+            throw rkolib::core::ProblemIoException("File not found: " + filename);
+        }
+        file >> n_;
     }
 
     void decode(rkolib::core::TSol &sol) const override {
@@ -174,8 +188,8 @@ public:
         // Store raw objective values in sol.objs (canonical minimization convention)
     }
 
-    int getDimension() const override { return 100; }
-    int getNumObjectives() const override { return 2; }
+    [[nodiscard]] int getDimension() const override { return n_; }
+    [[nodiscard]] int getNumObjectives() const override { return 2; }
 };
 
 // Export plugin factory functions via C linkage

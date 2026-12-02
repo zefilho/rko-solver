@@ -1,8 +1,9 @@
 site_name: RKOSolver
-site_description: Random-Key Optimizer Framework with Modern C++20 Dynamic Plugin Architecture
+site_description: Random-Key Optimizer Framework with Modern C++20 HPC Dynamic Plugin Architecture
 site_url: https://docs.rkosolver.github.io
 repo_url: https://github.com/zefilho/rko-solver
 repo_name: zefilho/rko-solver
+edit_uri: edit/main/docs/
 
 theme:
   name: material
@@ -18,6 +19,7 @@ markdown_extensions:
   - admonition
   - pymdownx.arithmatex:
       generic: true
+  - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.inlinehilite

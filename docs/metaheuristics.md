@@ -6,7 +6,7 @@
 void MH(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver);
 ```
 
-Each active metaheuristic listed in `config/yaml/config.yaml` executes asynchronously in its own dedicated OpenMP thread, cooperating through the thread-safe `SOLVER_POOL`.
+Each active metaheuristic listed in `config/yaml/config.yaml` executes asynchronously in its own dedicated OpenMP thread, cooperating through the thread-safe `SOLVER_POOL`. All internal helper routines follow C++20 HPC standards: Parameter Objects (`SaConfig`/`SaRunState`, `LnsConfig`/`LnsRunState`, `GraspStepState`, `PsoSwarm`/`PsoParams`, etc.) keep every function signature at $\le 7$ parameters, and STL `<ranges>` algorithms are used throughout.
 
 ---
 
@@ -21,7 +21,7 @@ Each active metaheuristic listed in `config/yaml/config.yaml` executes asynchron
 ### 1.2 Iterated Local Search (`ILS` — `src/mh/ils.cpp`)
 - **Controlled Parameters (2)**: $\beta_{\min}, \beta_{\max}$.
 - **Mechanics**: Generates an initial random-key vector refined immediately by `RVND` to initialize both the accepted local optimum `sCurrent` and the global incumbent `sBest`. Each iteration perturbs `sCurrent` via `ShakeSolution(betaMin, betaMax)` and applies `RVND` to obtain `sBestLine`.
-- **Restart Acceptance & Intensification**: Uses `ILS_ACCEPT_RESTART`, updating `sCurrent = sBestLine` whenever $f(\mathbf{s}_{\text{BestLine}}) < f(\mathbf{s}_{\text{Current}})$ or after `ILS_MAX_NO_IMPROV = 10` stagnant iterations (`Iter - IterImprov >= 10`). Time-gated `NelderMeadSearch` acts directly on `sCurrent` (resetting `IterImprov` if improved).
+- **Restart Acceptance & Intensification**: Uses `IlsAcceptPolicy::kRestart` (`enum class IlsAcceptPolicy`), updating `sCurrent = sBestLine` whenever $f(\mathbf{s}_{\text{BestLine}}) < f(\mathbf{s}_{\text{Current}})$ or after `ILS_MAX_NO_IMPROV = 10` stagnant iterations (`Iter - IterImprov >= 10`). Time-gated `NelderMeadSearch` acts directly on `sCurrent` (resetting `IterImprov` if improved).
 - **Online Reward**: Binary reward $R \in \{0, 1\}$ per iteration.
 
 ### 1.3 Enhanced Iterated Local Search (`EILS` — `src/mh/eils.cpp`)
@@ -42,7 +42,7 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 ### 1.5 Continuous Greedy Randomized Adaptive Search Procedure (`GRASP` — `src/mh/grasp.cpp`)
 - **Controlled Parameters (3)**: $\alpha_{\text{GRASP}}, h_s, h_e$.
 - **Bidirectional Grid `LineSearch`**: For coordinate $i$ and step $h$, builds the full candidate grid $\{s_i\} \cup \{s_i \pm \tau h \in [0, 1) : \tau = 1, \dots, \lceil 1/h \rceil\}$, shuffles it via `SOLVER_RNG`, and evaluates $q = \min(|\text{grid}|, \lceil \log_2(\lfloor 1/h \rfloor) \rceil + 1)$ candidates.
-- **Randomized Adaptive Reconstruction**: Partially randomizes $\lceil n \cdot \mathcal{U}(0.3, 0.7) \rceil$ keys (`UnFixed`). At each constructive step, evaluates $k_{\max} = \max(2, \lfloor 0.1 |\text{UnFixed}| \rfloor)$ unfixed coordinates via `LineSearch`, builds $\text{RCL} = \{i : g_i \le g_{\min} + \alpha_{\text{GRASP}}(g_{\max} - g_{\min})\}$, and fixes one randomly chosen RCL coordinate.
+- **Randomized Adaptive Reconstruction**: Partially randomizes $\lceil n \cdot \mathcal{U}(0.3, 0.7) \rceil$ keys (`UnFixed`). At each constructive step, evaluates $k_{\max} = \max(2, \lfloor 0.1 |\text{UnFixed}| \rfloor)$ unfixed coordinates via `LineSearch`, computes the RCL threshold via `std::lerp(minG, maxG, alpha)` ($\text{RCL} = \{i : g_i \le g_{\min} + \alpha_{\text{GRASP}}(g_{\max} - g_{\min})\}$), and fixes one randomly chosen RCL coordinate.
 - **Scale Halving & Inner Intensification**: Applies `RVND` to the constructed solution; halves $h \leftarrow h / 2$ whenever `sBest` does not improve, updates working solution `s` via greedy + linear Metropolis acceptance $T = 100(1 - t / (T_{\max} \cdot \text{restart}))$, and checks time-gated `NelderMeadSearch(s, solver)` at every scale step $h \ge h_e$.
 - **Control Modes**: Offline mode randomizes $\alpha_{\text{GRASP}} \sim \mathcal{U}(0.1, 0.9)$ per step; online Q-Learning tunes 12 states with binary reward $R \in \{0, 1\}$.
 
@@ -53,7 +53,7 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 ### 1.7 Tabu Search (`TS` — `src/mh/ts.cpp`)
 - **Controlled Parameters (5)**: $\text{maxNoImprovement}, \text{tabuTenure}, \text{neighborhoodSize}, \beta_{\min}, \beta_{\max}$.
 - **Mechanics**: Evaluates $\lfloor n^2 \cdot \text{neighborhoodSize} \rfloor$ pairwise swap moves $(i, j)$. A swap is forbidden if $(i, j)$ or $(j, i)$ is active in `tabuList` ($\text{iter} < \text{expiration}$), unless it satisfies the **aspiration criterion** ($f(\mathbf{s}_{\text{viz}}) < f(\mathbf{s}_{\text{Best}})$).
-- **Diversification & Reward**: Applies the best admissible swap, records $\{i^*, j^*, \text{iter} + \text{tabuTenure}\}$ while purging expired entries, triggers `ShakeSolution(betaMin, betaMax)` when $\text{noImp} \ge \text{maxNoImprovement}$, refines via `RVND`, and checks time-gated `NelderMeadSearch`. Online reward: $R = 1.0$ on global improvement, or $R = -0.01$ otherwise.
+- **Diversification & Reward**: Applies the best admissible swap, records $\{i^*, j^*, \text{iter} + \text{tabuTenure}\}$ while purging expired entries via `std::erase_if` (and checking tabu status via `std::ranges::any_of`), triggers `ShakeSolution(betaMin, betaMax)` when $\text{noImp} \ge \text{maxNoImprovement}$, refines via `RVND`, and checks time-gated `NelderMeadSearch`. Online reward: $R = 1.0$ on global improvement, or $R = -0.01$ otherwise.
 
 ---
 
@@ -89,7 +89,7 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 ## 3. Pool Trajectory Hybridization & Baseline
 
 ### 3.1 Implicit Path-Relinking (`IPR` — `src/mh/ipr.cpp`)
-- **Controlled Parameters (2, embedded)**: $\alpha_{\text{block}} \in \{0.05, 0.10, 0.20\}$ and $\text{typePR} \in \{0, \dots, 5\}$ (18 online states; offline uses $\alpha = 0.10$, `PR_ONE_WAY`). Relinks elite pairs $(\mathbf{x}^s, \mathbf{x}^g)$ from `SOLVER_POOL` over contiguous key blocks across 6 strategies (see [Algorithms & Control — IPR](algorithms.md#3-implicit-path-relinking-ipr)).
+- **Controlled Parameters (2, embedded)**: $\alpha_{\text{block}} \in \{0.05, 0.10, 0.20\}$ and `enum class PRType` (`kOneWay`, `kBackForth`, `kMixed`, `kGrapr`, `kTruncated`, `kExternal`; 18 online states; offline uses $\alpha = 0.10$, `PRType::kOneWay`). Relinks elite pairs $(\mathbf{x}^s, \mathbf{x}^g)$ from `SOLVER_POOL` over contiguous key blocks across 6 strategies (see [Algorithms & Control — IPR](algorithms.md#3-implicit-path-relinking-ipr)).
 
 ### 3.2 MultiStart (`MultiStart` — `src/mh/multistart.cpp`)
 - Parameter-free pure random-key sampler in $[0, 1)^n$, serving as an optimization baseline and continuous source of global diversity for `SOLVER_POOL`.
