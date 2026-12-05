@@ -145,11 +145,11 @@ RunLnsCoolingCycle(TSol &s, TSol &sBest, LnsConfig &cfg, LnsRunState &state,
                    const TRunData &runData) {
   const std::vector<double> F(cfg.farey.begin(), cfg.farey.end());
   while (state.temperature > 0.01 &&
-         state.current_time < runData.MAXTIME * runData.restart) {
+         state.current_time < GetEffectiveCycleTime(runData)) {
     state.improv = 0;
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(state.epsilon, state.lf, state.df,
-                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      state.current_time, static_cast<float>(state.delta), 0.1);
       state.delta = 0.0;
       state.at = ChooseAction(S, state.st, state.epsilon);
@@ -278,7 +278,9 @@ void LNS(const TRunData &runData, RkoSolver &solver) {
     if (!parameters[3].empty()) { alphaLNS = parameters[3][0]; }
   } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
     epsilon = 0.95;
     delta = 0.0;
 
@@ -326,7 +328,7 @@ void LNS(const TRunData &runData, RkoSolver &solver) {
       .rk_order = std::move(RKorder),
   };
 
-  while (state.current_time < runData.MAXTIME * runData.restart) {
+  while (state.current_time < GetEffectiveCycleTime(runData)) {
     state.temperature = (!reanneling) ? T0 : (T0 * 0.3);
 
     if (!RunLnsCoolingCycle(s, sBest, cfg, state, S, solver, runData)) {
@@ -337,7 +339,7 @@ void LNS(const TRunData &runData, RkoSolver &solver) {
   }
 
   st = state.st;
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

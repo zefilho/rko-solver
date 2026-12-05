@@ -18,9 +18,12 @@ metaheuristics:
 
 # Configurações Gerais de Execução
 execution_settings:
-  max_runs: 1      # Número máximo de execuções
-  debug_mode: 0        # 0: teste, 1: debug
+  max_runs: 1          # Número máximo de execuções
+  debug_mode: 0        # 0: arquivos, 1: tela
   control_mode: 1      # 0: offline tuning, 1: Q-Learning (online)
+  seed: 0              # 0: relógio do sistema; >0: semente fixa reprodutível
+  qtable_load: 0       # 0: inicia Q-Table limpa; 1: carrega Q-Table salva
+  qtable_save: 1       # 0: não salva; 1: salva Q-Table ao final do ciclo
 
 # Parâmetros de Algoritmo e Busca
 search_parameters:

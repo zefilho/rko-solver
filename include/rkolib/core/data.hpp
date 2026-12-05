@@ -25,16 +25,19 @@ namespace rkolib::core {
     //--------------------------------------------------------------------------
     struct TRunData
     {
-        int strategy;                           // define the local search strategy (1 = first improvement; 2 = best improvement)
-        int control;                            // define the control parameters (0 - offline; 1 - online)
-        int MAXTIME;                            // define the maximum running time (stop condiction)
-        int MAXRUNS;                            // maximum number of runs of the method
-        int debug;                              // define the run mode (0 - save results in files; 1 - print results in screen)
-        float restart;                          // define the restart strategy (0 - without restart; 1 - with restart)
-        int sizePool;                           // define the size of the elite pool solutions
-        int poolUpdateMethod = 0;               // define the pool update method (0 - standard; 1 - nsga)
-        float tauMinNM = 0.005f;                // minimum fraction of MAXTIME between Nelder-Mead calls
-        float tauMaxNM = 0.20f;                 // maximum fraction of MAXTIME without Nelder-Mead call
+        int strategy = 1;           // define the local search strategy (1 = first improvement; 2 = best improvement)
+        int control = 0;            // define the control parameters (0 - offline; 1 - online)
+        int MAXTIME = 1;            // define the maximum running time (stop condition, seconds)
+        int MAXRUNS = 1;            // maximum number of runs of the method
+        int debug = 0;              // define the run mode (0 - save results in files; 1 - print results on screen)
+        float restart = 1.0f;       // fraction r of MAXTIME of each cycle (1.0 = single cycle)
+        int sizePool = 10;          // size lambda of the elite pool solutions
+        int poolUpdateMethod = 0;   // 0 = Cosine/Standard; 1 = NSGA-II (MO); 2 = Spatial Frontier (MO)
+        float tauMinNM = 0.005f;    // minimum fraction of MAXTIME between Nelder-Mead calls
+        float tauMaxNM = 0.20f;     // maximum fraction of MAXTIME without Nelder-Mead call
+        unsigned int seed = 0;      // 0 = clock; non-zero = deterministic base seed
+        int qtableLoad = 0;         // 1 = start each MH from its saved Q-Table (default 0)
+        int qtableSave = 1;         // 1 = save the Q-Table of each MH at end of cycle (default 1)
     };
 
     //--------------------------------------------------------------------------

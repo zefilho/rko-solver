@@ -178,6 +178,9 @@ void RkoSolver::parseArguments(int argc, char *argv[]) {
       ->required()
       ->check(CLI::ExistingFile);
 
+  app.add_option("-s,--seed", config_.run_data.seed,
+                 "Random seed (0 = clock)");
+
   try {
     app.parse(argc, argv);
   } catch (const CLI::ParseError &e) {
@@ -224,6 +227,11 @@ void RkoSolver::loadConfiguration(const std::string &configFile) {
     config_.run_data.MAXRUNS = settings["max_runs"].as<int>(1);
     config_.run_data.debug = settings["debug_mode"].as<int>(0);
     config_.run_data.control = settings["control_mode"].as<int>(0);
+    if (config_.run_data.seed == 0 && settings["seed"]) {
+      config_.run_data.seed = settings["seed"].as<unsigned int>(0);
+    }
+    config_.run_data.qtableLoad = settings["qtable_load"].as<int>(0);
+    config_.run_data.qtableSave = settings["qtable_save"].as<int>(1);
   }
 
   if (auto params = config["search_parameters"]) {
@@ -249,6 +257,8 @@ void RkoSolver::loadConfiguration(const std::string &configFile) {
 
   if (config["pool_update_method"]) {
     config_.run_data.poolUpdateMethod = config["pool_update_method"].as<int>();
+  } else if (config["poolUpdateMethod"]) {
+    config_.run_data.poolUpdateMethod = config["poolUpdateMethod"].as<int>();
   }
 
   if (config["ideal_point"]) {
@@ -435,14 +445,24 @@ void RkoSolver::validateConfiguration() const {
 void RkoSolver::executeRun(int runIndex) {
   auto &ctx = core::SolverContext::instance();
 
-  const unsigned int seed =
-      (config_.run_data.debug)
-          ? static_cast<unsigned int>(1234 + runIndex)
-          : static_cast<unsigned int>(
-                std::chrono::steady_clock::now().time_since_epoch().count());
+  const unsigned int base_seed =
+      (config_.run_data.seed != 0)
+          ? (config_.run_data.seed +
+             static_cast<unsigned int>(runIndex * 1000003U))
+          : (config_.run_data.debug
+                 ? static_cast<unsigned int>(1234 + runIndex)
+                 : static_cast<unsigned int>(
+                       std::chrono::steady_clock::now()
+                           .time_since_epoch()
+                           .count()));
+
+  if (config_.run_data.debug > 0 || config_.run_data.seed != 0) {
+    std::cout << "[Info] Run " << (runIndex + 1) << " | Seed: " << base_seed
+              << std::endl;
+  }
 
   const int max_threads = std::max(omp_get_max_threads(), num_active_methods_);
-  ctx.setSeed(seed, max_threads);
+  ctx.setSeed(base_seed, max_threads);
 
   const int n_obj = problem_instance_->getNumObjectives();
   initReferencePoints(n_obj);
@@ -453,6 +473,7 @@ void RkoSolver::executeRun(int runIndex) {
   const double start_time = omp_get_wtime();
   ctx.setRunStartTime(core::get_time_in_seconds());
 
+  ctx.clearCycleBudget();
   ctx.resetStopFlag();
 
   ctx.initializePool(config_.run_data.sizePool);
@@ -462,7 +483,7 @@ void RkoSolver::executeRun(int runIndex) {
 
   best_solution_run = ctx.getBestSolution();
 
-  executeParallelMethods(start_time, best_solution_run, seed);
+  executeParallelMethods(start_time, best_solution_run, base_seed);
 
   const double end_time = omp_get_wtime();
   updateStatistics(best_solution_run, start_time, end_time);
@@ -482,7 +503,18 @@ void RkoSolver::executeParallelMethods(double startTime,
     while ((omp_get_wtime() - startTime) < config_.run_data.MAXTIME) {
 
 #pragma omp single
-      { ctx.resetStopFlag(); }
+      {
+        const double now_wtime = omp_get_wtime();
+        const double elapsed = now_wtime - startTime;
+        const double remaining = std::max(
+            0.0, static_cast<double>(config_.run_data.MAXTIME) - elapsed);
+        const double nominal_cycle =
+            static_cast<double>(config_.run_data.MAXTIME) *
+            static_cast<double>(config_.run_data.restart);
+        const double tc = std::min(nominal_cycle, remaining);
+        ctx.setCycleBudget(core::get_time_in_seconds(), tc);
+        ctx.resetStopFlag();
+      }
 #pragma omp barrier
 
       if (const int tid = omp_get_thread_num(); tid < num_active_methods_) {
@@ -533,6 +565,7 @@ void RkoSolver::executeParallelMethods(double startTime,
     }
   }
 
+  ctx.clearCycleBudget();
   ctx.resetStopFlag();
 }
 

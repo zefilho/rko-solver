@@ -233,7 +233,7 @@ struct GraspStepState {
     s = step.s_line_best;
   } else {
     const double T =
-        100.0 * (1.0 - step.current_time / (runData.MAXTIME * runData.restart));
+        100.0 * (1.0 - step.current_time / (GetEffectiveCycleTime(runData)));
     if (T > 0.0 &&
         randomico(0.0, 1.0) < std::exp(-(step.s_line_best.ofv - s.ofv) / T)) {
       s = step.s_line_best;
@@ -317,7 +317,9 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
       he = static_cast<float>(parameters[2][0]);
   } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
     epsilon = 0.95;
     delta = 0.0;
 
@@ -356,13 +358,13 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
       .s_line_best = s,
   };
 
-  while (step.current_time < runData.MAXTIME * runData.restart &&
+  while (step.current_time < GetEffectiveCycleTime(runData) &&
          !SOLVER_SHOULD_STOP) {
     step.improv = 0;
 
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      step.current_time, static_cast<float>(step.delta),
                      epsilon_min);
       step.delta = 0.0;
@@ -384,7 +386,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
     step.alpha_grasp = alphaGrasp;
     bool stopped = false;
     while (step.h >= he && step.h > 1e-9f &&
-           step.current_time < runData.MAXTIME * runData.restart &&
+           step.current_time < GetEffectiveCycleTime(runData) &&
            !SOLVER_SHOULD_STOP) {
       if (runData.control == 0) {
         step.alpha_grasp = static_cast<float>(randomico(0.1, 0.9));
@@ -407,7 +409,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
     step.current_time = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

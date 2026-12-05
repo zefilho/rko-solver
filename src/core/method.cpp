@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <numeric>
 #include <ranges>
 #include <span>
@@ -38,17 +40,9 @@ int irandomico(int min, int max) {
 }
 
 double get_time_in_seconds() {
-#if defined(_WIN32) || defined(_WIN64)
-  LARGE_INTEGER frequency;
-  LARGE_INTEGER timeCur;
-  QueryPerformanceFrequency(&frequency);
-  QueryPerformanceCounter(&timeCur);
-  return static_cast<double>(timeCur.QuadPart) / frequency.QuadPart;
-#else
-  struct timespec timeCur;
-  clock_gettime(CLOCK_MONOTONIC, &timeCur);
-  return timeCur.tv_sec + timeCur.tv_nsec / 1e9;
-#endif
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 // -----------------------------------------------------------------------------
@@ -96,14 +90,14 @@ void CreatePoolSolutions(rkolib::RkoSolver &solver, const int sizePool) {
                       sortByFitness);
 
     // verify if similar solutions exist in the SOLVER_POOL
+    const int dim = solver.getProblemDimension();
+    const int num_perturb = std::max(1, static_cast<int>(std::ceil(0.2 * dim)));
     int clone = 0;
-    // Note: original reverse loop maintained, but check if actualSizePool <=
-    // SOLVER_POOL.size()
     for (int i = actualSizePool - 1; i > 0; i--) {
       if (std::abs(SOLVER_POOL[i].ofv - SOLVER_POOL[i - 1].ofv) <
           1e-9) { // Safe double comparison
-        for (int j = 0; j < 0.2 * solver.getProblemDimension(); j++) {
-          int pos = irandomico(0, solver.getProblemDimension() - 1);
+        for (int j = 0; j < num_perturb; j++) {
+          int pos = irandomico(0, dim - 1);
           SOLVER_POOL[i].rk[pos] = randomico(0, 1);
         }
         solver.decodeSolution(SOLVER_POOL[i]);
@@ -119,6 +113,8 @@ void CreatePoolSolutions(rkolib::RkoSolver &solver, const int sizePool) {
       std::ranges::sort(SOLVER_POOL.begin(),
                         SOLVER_POOL.begin() + actualSizePool, sortByFitness);
     }
+
+    ctx.refreshPoolAtomics(static_cast<size_t>(actualSizePool));
   }
 }
 
@@ -187,6 +183,13 @@ namespace {
 } // namespace
 
 void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int updateMethod) {
+  const bool is_mo_prefilter = s.objs.size() > 1;
+  if (const auto &ctx = SolverContext::instance();
+      (!is_mo_prefilter || updateMethod == 0) && ctx.isPoolFull() &&
+      s.ofv >= ctx.getWorstPoolOfv()) {
+    return;
+  }
+
   #pragma omp critical(pool_lock)
   {
     const auto pool_size = static_cast<int>(SOLVER_POOL.size());
@@ -211,11 +214,10 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
             if (updateMethod == 0 || !is_mo) { 
                 if (s.ofv < SOLVER_POOL.back().ofv) {
                     bool new_best = (s.ofv < SOLVER_POOL[0].ofv);
-                    int start_idx = std::max(1, pool_size / 2); 
                     int target_idx = pool_size - 1; 
                     double max_sim = -2.0;          
 
-                    for (int i = start_idx; i < pool_size; i++) {
+                    for (int i = 0; i < pool_size; i++) {
                         if (SOLVER_POOL[i].ofv > s.ofv) {
                             double sim = rkolib::core::CosineSimilarity(s.rk, SOLVER_POOL[i].rk);
                             if (sim > max_sim) {
@@ -459,6 +461,7 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
                     }
                 } // Fim Else Fluxo Normal
             }
+            SolverContext::instance().refreshPoolAtomics(static_cast<size_t>(pool_size));
         } // Fim IF (!exists && !is_dominated)
     } // Fim IF (pool_size > 0)
   } // Fim #pragma omp critical(pool_lock) - Tudo sai por aqui com segurança!
@@ -471,30 +474,46 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
 // -----------------------------------------------------------------------------
 
 void ShakeSolution(TSol &s, float betaMin, float betaMax, const int n) {
-  int intensity = (int)(n * randomico(betaMin, betaMax)) + 1;
-  if (intensity < 1)
-    intensity = 1;
+  if (n <= 0) {
+    return;
+  }
 
-  for (int k = 0; k < intensity; k++) {
-    int shaking_type = irandomico(1, 4);
-    int i = irandomico(0, n - 1);
+  const double beta = randomico(betaMin, betaMax);
+  const int intensity =
+      std::clamp(static_cast<int>(std::floor(beta * n)) + 1, 1, n);
+
+  for (int k = 0; k < intensity; ++k) {
+    const int shaking_type = irandomico(1, 5);
+    const int i = irandomico(0, n - 1);
 
     if (shaking_type == 1) {
       s.rk[i] = randomico(0, 1);
     } else if (shaking_type == 2) {
-      if (s.rk[i] > 0.0001)
+      if (s.rk[i] > 0.0001) {
         s.rk[i] = 1.0 - s.rk[i];
-      else
+      } else {
         s.rk[i] = 0.9999;
+      }
     } else if (shaking_type == 3) {
-      int j = irandomico(0, n - 1);
+      const int j = irandomico(0, n - 1);
       std::swap(s.rk[i], s.rk[j]);
-    }
-
-    if (shaking_type == 4 && n > 1) {
-      // Swap with neighbor (cuidado com limites)
-      int idx = irandomico(0, n - 2);
+    } else if (shaking_type == 4 && n > 1) {
+      const int idx = irandomico(0, n - 2);
       std::swap(s.rk[idx], s.rk[idx + 1]);
+    } else if (shaking_type == 5 && n > 1) {
+      std::vector<int> pi(n);
+      std::iota(pi.begin(), pi.end(), 0);
+      std::ranges::sort(
+          pi, [&s](int a, int b) { return s.rk[a] < s.rk[b]; });
+
+      const int maxLen = std::min(n, std::max(2, intensity - k));
+      const int len = irandomico(2, maxLen);
+      const int start = irandomico(0, n - len);
+
+      for (int left = 0, right = len - 1; left < right; ++left, --right) {
+        std::swap(s.rk[pi[start + left]], s.rk[pi[start + right]]);
+      }
+      k += len - 2;
     }
   }
 }
@@ -516,8 +535,8 @@ TSol Blending(TSol &s1, TSol &s2, double factor, const int n) {
   }
 
   for (int j = 0; j < n; j++) {
-    double value;
-    if (randomico(0, 1) < 0.02) { // mutation
+    double value = 0.0;
+    if (randomico(0, 1) < 0.01) { // mu = 0.01 (Doc v3 Table 4)
       value = randomico(0, 1);
     } else if (randomico(0, 1) < 0.5) {
       value = s1.rk[j];
@@ -562,20 +581,6 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
   if (poolSize < 2) return;
 
   TSol x1Origem = x1;
-  TSol xBest = x1;
-
-  bool improved = false;
-  bool improvedX1 = false; // Tracks if x1 was improved
-
-  // Helper: Evaluates a candidate solution and updates xBest if necessary
-  auto decodeAndUpdate = [&](TSol &candidate) {
-    solver.decodeSolution(candidate);
-    if (candidate.ofv < xBest.ofv) {
-      xBest = candidate;
-      improved = true;
-      improvedX1 = true;
-    }
-  };
 
   auto sortSimplex = [](TSol &a, TSol &b, TSol &c) {
     if (a.ofv > b.ofv)
@@ -586,39 +591,49 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
       std::swap(b, c);
   };
 
-
-
   // Sort x1, x2, x3
   sortSimplex(x1, x2, x3);
 
-  // Centroid
-  TSol x0 = Blending(x1, x2, 1, solver.getProblemDimension());
-  decodeAndUpdate(x0);
+  const int n = solver.getProblemDimension();
 
-  int iter_count = 1;
-  int maxIter = std::max(
-      10, static_cast<int>(solver.getProblemDimension() * std::exp(-2)));
+  // Centroid (initial best blended point x_bb = x0)
+  TSol x0 = Blending(x1, x2, 1, n);
+  solver.decodeSolution(x0);
+  TSol xBest = x0;
 
-  while (iter_count <= maxIter) {
+  bool improved = false;
+  int iter_count = 0;
+  int eval_count = 0;
+
+  // Helper: Evaluates a candidate solution and updates xBest if necessary
+  auto decodeAndUpdate = [&](TSol &candidate) {
+    solver.decodeSolution(candidate);
+    ++eval_count;
+    if (candidate.ofv < xBest.ofv) {
+      xBest = candidate;
+      improved = true;
+    }
+  };
+
+  while (iter_count <= n && eval_count < n && !SOLVER_SHOULD_STOP) {
     bool shrink = false;
 
     // Reflection
-    TSol x_r = Blending(x0, x3, -1, solver.getProblemDimension());
+    TSol x_r = Blending(x0, x3, -1, n);
     decodeAndUpdate(x_r);
 
     if (x_r.ofv < x1.ofv) {
       // Expansion
-      TSol x_e = Blending(x_r, x0, -1, solver.getProblemDimension());
+      TSol x_e = Blending(x_r, x0, -1, n);
       decodeAndUpdate(x_e);
       x3 = (x_e.ofv < x_r.ofv) ? x_e : x_r;
     } else if (x_r.ofv < x2.ofv) {
       x3 = x_r;
     } else {
-      bool outsite = x_r.ofv < x3.ofv;
-      TSol x_c = outsite ? Blending(x_r, x0, 1, solver.getProblemDimension())
-                         : Blending(x0, x3, 1, solver.getProblemDimension());
+      const bool outside = x_r.ofv < x3.ofv;
+      TSol x_c = outside ? Blending(x_r, x0, 1, n) : Blending(x0, x3, 1, n);
       decodeAndUpdate(x_c);
-      if (x_c.ofv < (outsite ? x_r.ofv : x3.ofv)) {
+      if (x_c.ofv < (outside ? x_r.ofv : x3.ofv)) {
         x3 = x_c;
       } else {
         shrink = true;
@@ -626,31 +641,28 @@ void NelderMeadSearch(TSol &x1, rkolib::RkoSolver &solver) {
     }
 
     if (shrink) {
-      x2 = Blending(x1, x2, 1, solver.getProblemDimension());
+      x2 = Blending(x1, x2, 1, n);
       decodeAndUpdate(x2);
 
-      x3 = Blending(x1, x3, 1, solver.getProblemDimension());
+      x3 = Blending(x1, x3, 1, n);
       decodeAndUpdate(x3);
     }
 
     // Sort again
     sortSimplex(x1, x2, x3);
 
-    x0 = Blending(x1, x2, 1, solver.getProblemDimension());
+    x0 = Blending(x1, x2, 1, n);
     decodeAndUpdate(x0);
 
     if (improved) {
       improved = false;
       iter_count = 0;
     } else {
-      iter_count++;
+      ++iter_count;
     }
-
-    if (SOLVER_SHOULD_STOP)
-      return;
   }
 
-  x1 = improvedX1 ? xBest : x1Origem;
+  x1 = (xBest.ofv < x1Origem.ofv) ? xBest : x1Origem;
 }
 
 void runFirstImprovement(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
@@ -701,17 +713,60 @@ void runBestImprovement(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
 
 void SwapLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
             std::vector<int> &RKorder) {
-  std::shuffle(RKorder.begin(), RKorder.end(), SOLVER_RNG);
-  rkolib::core::TSol sBest = s;
-  const float rate = 1.0f;
   const int n = solver.getProblemDimension();
-  const auto limitI = static_cast<int>((n - 1) * rate);
-  const auto limitJ = static_cast<int>(n * rate);
+  if (n < 2) {
+    return;
+  }
 
-  if (strategy == 1) {
-    runFirstImprovement(s, sBest, solver, RKorder, limitI, limitJ);
-  } else if (strategy == 2) {
-    runBestImprovement(s, sBest, solver, RKorder, limitI, n);
+  rkolib::core::TSol sBest = s;
+  const long long totalPairs = static_cast<long long>(n) * (n - 1) / 2;
+  const long long maxMoves = 20LL * n;
+
+  if (totalPairs <= maxMoves) {
+    std::shuffle(RKorder.begin(), RKorder.end(), SOLVER_RNG);
+    const int limitI = n - 1;
+    if (strategy == 1) {
+      runFirstImprovement(s, sBest, solver, RKorder, limitI, n);
+    } else if (strategy == 2) {
+      runBestImprovement(s, sBest, solver, RKorder, limitI, n);
+    }
+    return;
+  }
+
+  // Sampled SwapLS: 20 * n random distinct pairs (Doc v3 Algorithm 7 & Table 4)
+  rkolib::core::TSol sCurrent = s;
+  bool improved = false;
+  for (long long m = 0; m < maxMoves; ++m) {
+    const int i = irandomico(0, n - 1);
+    int j = irandomico(0, n - 2);
+    if (j >= i) {
+      ++j;
+    }
+
+    std::swap(s.rk[i], s.rk[j]);
+    solver.decodeSolution(s);
+
+    if (s.ofv < sBest.ofv) {
+      sBest = s;
+      improved = true;
+    } else if (strategy == 1) {
+      s = sBest;
+    }
+
+    if (strategy == 2) {
+      s = sCurrent;
+    }
+
+    if (SOLVER_SHOULD_STOP) {
+      if (strategy == 2 && improved) {
+        s = sBest;
+      }
+      return;
+    }
+  }
+
+  if (strategy == 2 && improved) {
+    s = sBest;
   }
 }
 
@@ -796,24 +851,129 @@ void FareyLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
     s = sBest;
 }
 
+void ChaosLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy) {
+  const int n = solver.getProblemDimension();
+  if (n <= 0 || s.rk.size() < static_cast<size_t>(n)) {
+    return;
+  }
+
+  static constexpr double kSigma = 10.0;
+  static constexpr double kRho = 28.0;
+  static constexpr double kBetaLorenz = 8.0 / 3.0;
+  static constexpr double kDt = 0.01;
+  static constexpr double kC0 = 6.0 * std::numbers::sqrt2;
+  static constexpr double kTwoOverPi = 2.0 / std::numbers::pi;
+  static constexpr double kRadiusMin = 0.01;
+  static constexpr double kRadiusMax = 0.5;
+  static constexpr int kBurnInSteps = 500;
+  static constexpr int kStepsPerMove = 20;
+
+  double X = 0.1 + 10.0 * (s.rk[0] - 0.5);
+  double Y = 0.1 + 10.0 * (s.rk[n / 3] - 0.5);
+  double Z = 27.0 + 10.0 * (s.rk[(2 * n) / 3] - 0.5);
+
+  double x_log = 0.01 + 0.98 * s.rk[n - 1];
+  if (std::abs(x_log - 0.25) < 1e-4 || std::abs(x_log - 0.5) < 1e-4 ||
+      std::abs(x_log - 0.75) < 1e-4) {
+    x_log += 0.0137;
+  }
+
+  auto stepLorenz = [&]() {
+    const double dx1 = kSigma * (Y - X);
+    const double dy1 = X * (kRho - Z) - Y;
+    const double dz1 = X * Y - kBetaLorenz * Z;
+    const double X1 = X + kDt * dx1;
+    const double Y1 = Y + kDt * dy1;
+    const double Z1 = Z + kDt * dz1;
+    const double dx2 = kSigma * (Y1 - X1);
+    const double dy2 = X1 * (kRho - Z1) - Y1;
+    const double dz2 = X1 * Y1 - kBetaLorenz * Z1;
+    X += 0.5 * kDt * (dx1 + dx2);
+    Y += 0.5 * kDt * (dy1 + dy2);
+    Z += 0.5 * kDt * (dz1 + dz2);
+  };
+
+  for (int b = 0; b < kBurnInSteps; ++b) {
+    stepLorenz();
+  }
+
+  TSol sBest = s;
+  const TSol sCurrent = s;
+  double radius = 0.2;
+  int fails = 0;
+  const int maxMoves = 18 * n;
+
+  for (int move = 0; move < maxMoves; ++move) {
+    if (SOLVER_SHOULD_STOP) {
+      break;
+    }
+
+    for (int step = 0; step < kStepsPerMove; ++step) {
+      stepLorenz();
+    }
+
+    x_log = std::clamp(4.0 * x_log * (1.0 - x_log), 1e-12, 1.0 - 1e-12);
+    const double u = kTwoOverPi * std::asin(std::sqrt(x_log));
+    const int idx = std::min(n - 1, static_cast<int>(std::floor(u * n)));
+
+    const double sgn = (X >= 0.0) ? 1.0 : -1.0;
+    const double delta =
+        radius * std::clamp((X - sgn * kC0) / 25.0, -1.0, 1.0);
+
+    if (strategy == 1) {
+      s.rk[idx] = ReflectKey(sBest.rk[idx] + delta);
+      solver.decodeSolution(s);
+
+      if (s.ofv < sBest.ofv) {
+        sBest = s;
+        radius = std::max(kRadiusMin, 0.7 * radius);
+        fails = 0;
+      } else {
+        s = sBest;
+        ++fails;
+        if (fails % n == 0) {
+          radius = std::min(kRadiusMax, 1.5 * radius);
+        }
+      }
+    } else {
+      s = sCurrent;
+      s.rk[idx] = ReflectKey(sCurrent.rk[idx] + delta);
+      solver.decodeSolution(s);
+
+      if (s.ofv < sBest.ofv) {
+        sBest = s;
+        radius = std::max(kRadiusMin, 0.7 * radius);
+        fails = 0;
+      } else {
+        ++fails;
+        if (fails % n == 0) {
+          radius = std::min(kRadiusMax, 1.5 * radius);
+        }
+      }
+    }
+  }
+
+  s = sBest;
+}
+
 void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
           std::vector<int> &RKorder) {
-  // Define the list of neighborhood structures
-  const int numLS = 3;
-  enum class LS { SWAP = 1, INVERT, FAREY };
+  // Define the list of neighborhood structures (Doc v3 Algorithm 6 & Table 4)
+  static constexpr int kNumLS = 4;
+  static constexpr int kMaxExplorations = 5 * kNumLS; // 20
+  enum class LS { SWAP = 1, INVERT, FAREY, CHAOS };
 
-  std::vector<int> NSL(numLS);
-  std::iota(NSL.begin(), NSL.end(), 1); // Push with values 1 to numLS
+  std::vector<int> NSL(kNumLS);
+  std::iota(NSL.begin(), NSL.end(), 1); // Push with values 1 to kNumLS
 
-  while (!NSL.empty()) {
-    if (SOLVER_SHOULD_STOP)
-      return;
-
-    double foCurrent = s.ofv;
+  int it = 0;
+  while (!NSL.empty() && it < kMaxExplorations && !SOLVER_SHOULD_STOP) {
+    ++it;
+    const double foCurrent = s.ofv;
 
     std::uniform_int_distribution dist(size_t{0}, NSL.size() - 1);
-    size_t pos = dist(SOLVER_RNG);
-    auto k = static_cast<LS>(NSL[pos]);
+    const size_t pos = dist(SOLVER_RNG);
+    const auto k = static_cast<LS>(NSL[pos]);
 
     using enum LS;
     switch (k) {
@@ -826,13 +986,16 @@ void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
     case FAREY:
       FareyLS(s, solver, strategy, RKorder);
       break;
+    case CHAOS:
+      ChaosLS(s, solver, strategy);
+      break;
     }
 
     if (s.ofv < foCurrent) {
-      NSL.resize(numLS);
-      std::iota(NSL.begin(), NSL.end(), 1); // Push with values 1 to numLS
+      NSL.resize(kNumLS);
+      std::iota(NSL.begin(), NSL.end(), 1);
     } else {
-      NSL.erase(NSL.begin() + pos);
+      NSL.erase(NSL.begin() + static_cast<std::ptrdiff_t>(pos));
     }
   }
 }

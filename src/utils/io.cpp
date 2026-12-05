@@ -5,6 +5,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 
 namespace fs = std::filesystem;
 
@@ -50,7 +51,7 @@ void PrintPoolSolutions(std::span<const core::TSol> pool, int dimension) {
 
   for (size_t idx = 0; idx < pool.size(); ++idx) {
     const auto &sol = pool[idx];
-    const std::string_view mh = sol.nameMH.empty() ? "Init" : sol.nameMH;
+    const std::string_view mh = sol.nameMH.empty() ? std::string_view{"Init"} : std::string_view{sol.nameMH};
 
     std::cout << std::format(
         "\n[#{:02d}] OFV: {:.6f} | MH: {} | Best time: {:.3f}s\n", idx + 1,
@@ -94,7 +95,7 @@ void WritePoolSolutions(std::span<const std::string> algorithms,
 
   for (size_t idx = 0; idx < pool.size(); ++idx) {
     const auto &sol = pool[idx];
-    const std::string_view mh = sol.nameMH.empty() ? "Init" : sol.nameMH;
+    const std::string_view mh = sol.nameMH.empty() ? std::string_view{"Init"} : std::string_view{sol.nameMH};
 
     pool_file << std::format(
         "[#{:02d}] OFV: {:.6f} | MH: {} | Best time: {:.3f}s\n", idx + 1,

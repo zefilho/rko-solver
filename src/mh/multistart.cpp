@@ -30,7 +30,7 @@ void MultiStart(const rkolib::core::TRunData &runData,
   sBest = s;
 
   // run the search process until stop criterion
-  while (currentTime < runData.MAXTIME * runData.restart) {
+  while (currentTime < GetEffectiveCycleTime(runData)) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
         std::cout << "[DEBUG][MH] MultiStart interrompido via SOLVER_SHOULD_STOP." << std::endl;

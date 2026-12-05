@@ -29,7 +29,7 @@ static constexpr double IPR_RCL_FRAC   = 0.3; // GRAPR: fraction of candidate mo
 
 static bool IPRTimeIsOver(const TRunData &runData, double start_timeMH) {
   return SOLVER_SHOULD_STOP ||
-         (get_time_in_seconds() - start_timeMH) >= runData.MAXTIME * runData.restart;
+         (get_time_in_seconds() - start_timeMH) >= GetEffectiveCycleTime(runData);
 }
 
 static std::vector<int> IPRDifferentBlocks(const TSol &a, const TSol &b,
@@ -222,7 +222,9 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
 
   if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
 
     epsilon = 0.95;
     delta = 0.0f;
@@ -241,7 +243,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
 
   int n = solver.getProblemDimension();
 
-  while (currentTime < runData.MAXTIME * runData.restart && !SOLVER_SHOULD_STOP) {
+  while (currentTime < GetEffectiveCycleTime(runData) && !SOLVER_SHOULD_STOP) {
     TSol atual;
     TSol guia;
     bool pool_ok = false;
@@ -272,7 +274,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning: escolha online de (alphaBlock, typePR)
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      currentTime, delta, epsilon_min);
       delta = 0.0f;
 
@@ -367,7 +369,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

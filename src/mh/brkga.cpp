@@ -196,7 +196,9 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     if (!parameters[3].empty()) { rhoe = parameters[3][0]; }
   } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
     epsilon = 0.95;
     delta = 0.0;
 
@@ -235,7 +237,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
   const double tauMaxNM_sec = static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
 
   // run the evolutionary process until stop criterion
-  while (currentTime < runData.MAXTIME * runData.restart) {
+  while (currentTime < GetEffectiveCycleTime(runData)) {
     numGenerations++;
     improv = 0;
 
@@ -243,7 +245,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Update Phase (Pre-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, (int)(runData.MAXTIME * runData.restart),
+      SetQLParameter(epsilon, lf, df, std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      currentTime, static_cast<float>(delta), 0.1);
       delta = 0.0;
       at = ChooseAction(S, st, epsilon);
@@ -343,7 +345,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

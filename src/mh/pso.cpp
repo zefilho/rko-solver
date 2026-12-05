@@ -198,7 +198,9 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     if (!parameters[3].empty()) { w = (float)parameters[3][0]; }
   } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
     epsilon = 0.95;
     delta = 0.0;
 
@@ -260,7 +262,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
   PsoParams params{.p_size = Psize, .c1 = c1, .c2 = c2, .w = w};
 
   // run the evolutionary process until stop criterion
-  while (currentTime < runData.MAXTIME * runData.restart) {
+  while (currentTime < GetEffectiveCycleTime(runData)) {
     swarm.num_generations++;
     improv = 0;
 
@@ -269,7 +271,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      currentTime, static_cast<float>(swarm.delta), 0.1);
       swarm.delta = 0.0;
       at = ChooseAction(S, st, epsilon);
@@ -350,7 +352,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

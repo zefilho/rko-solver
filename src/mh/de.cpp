@@ -204,7 +204,9 @@ void DE(const TRunData &runData, RkoSolver &solver) {
       F = parameters[2][0];
   } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
 
     epsilon = 0.95;
     delta = 0.0;
@@ -243,7 +245,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
   const double tauMaxNM_sec =
       static_cast<double>(runData.tauMaxNM) * runData.MAXTIME;
 
-  while (currentTime < runData.MAXTIME * runData.restart &&
+  while (currentTime < GetEffectiveCycleTime(runData) &&
          !SOLVER_SHOULD_STOP) {
     numGenerations++;
     improv = 0;
@@ -251,7 +253,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Pre-Action
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 
@@ -334,7 +336,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
   }
 
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

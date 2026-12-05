@@ -78,7 +78,7 @@ RunMetropolisEpoch(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
                    const rkolib::core::TRunData &runData) {
   bool anyImprovement = false;
   while (state.iter_t < cfg.sa_max &&
-         state.current_time < runData.MAXTIME * runData.restart) {
+         state.current_time < GetEffectiveCycleTime(runData)) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
         std::cout << "[DEBUG][MH] SA interrompido via SOLVER_SHOULD_STOP."
@@ -104,10 +104,10 @@ RunTemperatureLoop(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
   using namespace rkolib::core;
 
   while (state.temperature > 0.00001 &&
-         state.current_time < runData.MAXTIME * runData.restart) {
+         state.current_time < GetEffectiveCycleTime(runData)) {
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(state.epsilon, state.lf, state.df,
-                     static_cast<int>(runData.MAXTIME * runData.restart),
+                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      state.current_time, static_cast<float>(state.delta_q),
                      0.1);
       state.delta_q = 0.0;
@@ -235,7 +235,9 @@ void SA(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
     if (!parameters[4].empty()) { T0 = parameters[4][0]; }
   } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
     epsilon = 0.95;
     delta_q = 0.0;
 
@@ -288,7 +290,7 @@ void SA(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
       .last_nm_time = 0.0,
   };
 
-  while (state.current_time < runData.MAXTIME * runData.restart) {
+  while (state.current_time < GetEffectiveCycleTime(runData)) {
     state.iter_t = 0;
     state.temperature = (!reanneling) ? T0 : (T0 * 0.5);
 
@@ -300,7 +302,7 @@ void SA(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   }
 
   st = state.st;
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

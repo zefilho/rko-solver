@@ -103,7 +103,9 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   } else if (runData.control == 1) {
     // Q-Learning: create possible states of the Markov chain (Defined in qlearning.hpp)
     CreateStates(parameters, numStates, numPar, S);
-    LoadQTable(S, method);
+    if (runData.qtableLoad == 1) {
+      LoadQTable(S, method);
+    }
 
     epsilon = 0.95;
     delta = 0.0;
@@ -141,10 +143,10 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   // ---------------------------------------------------------------------
   // Main Loop
   // ---------------------------------------------------------------------
-  while (currentTime < runData.MAXTIME * runData.restart) {
+  while (currentTime < GetEffectiveCycleTime(runData)) {
     // Q-Learning Update Phase (Pre-Action)
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, (int)(runData.MAXTIME * runData.restart),
+      SetQLParameter(epsilon, lf, df, std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 
@@ -167,7 +169,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
     };
     int cycleImprov = 0;
     bool stopped = false;
-    while (step.k <= kMax && currentTime < runData.MAXTIME * runData.restart) {
+    while (step.k <= kMax && currentTime < GetEffectiveCycleTime(runData)) {
       if (SOLVER_SHOULD_STOP) {
         stopped = true;
         break;
@@ -239,7 +241,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
     }
   }
 
-  if (runData.control == 1 && !S.empty()) {
+  if (runData.control == 1 && runData.qtableSave == 1 && !S.empty()) {
     SaveQTable(S, st, method);
   }
 

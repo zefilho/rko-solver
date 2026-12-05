@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <string_view>
 #include <vector>
 
@@ -20,6 +22,21 @@ namespace rkolib::core {
 [[nodiscard]] double randomico(double min, double max);
 [[nodiscard]] int irandomico(int min, int max);
 [[nodiscard]] double get_time_in_seconds();
+
+[[nodiscard]] inline double ReflectKey(double v) noexcept {
+  if (std::abs(v) > 1e6) {
+    v = std::fmod(v, 2.0);
+  }
+  while (v < 0.0 || v >= 1.0) {
+    if (v < 0.0) {
+      v = -v;
+    }
+    if (v >= 1.0) {
+      v = 2.0 - v;
+    }
+  }
+  return std::min(v, 0.999999999999);
+}
 
 // -----------------------------------------------------------------------------
 // Solution & Pool Management
@@ -44,6 +61,7 @@ void InvertLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
               std::vector<int> &RKorder);
 void FareyLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
              std::vector<int> &RKorder);
+void ChaosLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy);
 
 void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
           std::vector<int> &RKorder);
