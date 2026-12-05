@@ -364,7 +364,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
 
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      step.current_time, static_cast<float>(step.delta),
                      epsilon_min);
       step.delta = 0.0;

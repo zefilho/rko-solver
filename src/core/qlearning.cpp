@@ -225,14 +225,14 @@ bool SaveQTable(const std::vector<TState> &S, int st, std::string_view method,
 
   for (const double expected_par : state.par) {
     if (double p_val = 0.0;
-        !(in >> p_val) || std::fabs(p_val - expected_par) > 1e-6) {
+        !(in >> p_val) || std::fabs(p_val - expected_par) > 1e-9) {
       return false;
     }
   }
 
   size_t num_actions = 0;
   if (!(in >> tag >> num_actions) || tag != "A" ||
-      num_actions != state.Ai.size()) {
+      num_actions != state.Ai.size() || num_actions != state.Qa.size()) {
     return false;
   }
 
@@ -363,14 +363,14 @@ void SetQLParameter(float current_time, int max_time,
   schedule.df = 0.8;
 }
 
-void SetQLParameter(double &epsilon, double &lf, double &df, int MAXTIME,
+void SetQLParameter(double &epsilon, double &lf, double &df, double cycleTime,
                     float currentTime, float delta, double epsilon_min) {
   const double d = std::clamp(static_cast<double>(delta), 0.0, 1.0);
+  const double safeCycleTime = std::max(1e-6, cycleTime);
 
   epsilon = std::max(epsilon_min, epsilon * (1.0 - d));
   lf = std::max(0.01,
-                1.0 - (0.9 * static_cast<double>(currentTime) /
-                       static_cast<double>(MAXTIME)));
+                1.0 - (0.9 * static_cast<double>(currentTime) / safeCycleTime));
   df = 0.8;
 }
 

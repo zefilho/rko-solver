@@ -193,7 +193,7 @@ void TS(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Pre-Action
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 
@@ -283,7 +283,7 @@ void TS(const TRunData &runData, RkoSolver &solver) {
 
     // Q-Learning Update
     if (runData.control == 1 && !S.empty()) {
-      R = improv ? 1.0 : -0.01;
+      R = improv ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
 

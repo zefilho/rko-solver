@@ -91,7 +91,6 @@ struct GaGenerationState {
   float prob_cros = 0.0f;
   float prob_mut = 0.0f;
   TSol best_ind;
-  double best_of_current = INFINITY;
   int best_generation = 0;
   int num_generations = 0;
   int improv = 0;
@@ -117,10 +116,6 @@ static void EvaluateOffspring(const TSol &child, GaGenerationState &state,
     }
     UpdatePoolSolutions(state.best_ind, state.method, runData.debug,
                         runData.poolUpdateMethod);
-  }
-
-  if (child.ofv < state.best_of_current) {
-    state.best_of_current = child.ofv;
   }
 }
 
@@ -186,7 +181,6 @@ void GA(const TRunData &runData, RkoSolver &solver) {
   double df = 0;         // discount factor
   double R = 0;          // reward
 
-  const double math_eps = 1e-9;
   double delta = 0.0;
   int st = 0;
   int at = 0;
@@ -254,7 +248,7 @@ void GA(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Update Phase (Pre-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+      SetQLParameter(epsilon, lf, df, GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), 0.1);
       delta = 0.0;
       at = ChooseAction(S, st, epsilon);
@@ -289,7 +283,6 @@ void GA(const TRunData &runData, RkoSolver &solver) {
         .prob_cros = probCros,
         .prob_mut = probMut,
         .best_ind = bestInd,
-        .best_of_current = INFINITY,
         .best_generation = bestGeneration,
         .num_generations = numGenerations,
         .improv = improv,
@@ -301,7 +294,6 @@ void GA(const TRunData &runData, RkoSolver &solver) {
       break;
     }
     bestInd = gen_state.best_ind;
-    const double bestOFcurrent = gen_state.best_of_current;
     bestGeneration = gen_state.best_generation;
     improv = gen_state.improv;
     delta = gen_state.delta;
@@ -340,13 +332,7 @@ void GA(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Reward Phase (Post-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      if (improv) {
-        R = 1;
-        improv = 0;
-      } else {
-        R = (std::abs(bestOFcurrent) > math_eps) ? (bestInd.ofv - bestOFcurrent) / (std::abs(bestOFcurrent) + math_eps) : 0;
-      }
-
+      R = improv ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
 

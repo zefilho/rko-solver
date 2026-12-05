@@ -107,7 +107,7 @@ RunTemperatureLoop(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
          state.current_time < GetEffectiveCycleTime(runData)) {
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(state.epsilon, state.lf, state.df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      state.current_time, static_cast<float>(state.delta_q),
                      0.1);
       state.delta_q = 0.0;
@@ -161,16 +161,8 @@ RunTemperatureLoop(rkolib::core::TSol &s, rkolib::core::TSol &sBest,
     }
 
     if (runData.control == 1 && !S.empty()) {
-      double R = 0.0;
-      if (state.improv) {
-        R = 1;
-        state.improv = 0;
-      } else {
-        R = (std::abs(bestOFV) > cfg.math_eps)
-                ? (sBest.ofv - bestOFV) / (std::abs(bestOFV) + cfg.math_eps)
-                : 0;
-      }
-
+      const double R = state.improv ? 1.0 : 0.0;
+      state.improv = 0;
       UpdateQValue(S, state.st, state.at, R, state.lf, state.df);
     }
 

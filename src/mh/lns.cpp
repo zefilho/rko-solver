@@ -149,7 +149,7 @@ RunLnsCoolingCycle(TSol &s, TSol &sBest, LnsConfig &cfg, LnsRunState &state,
     state.improv = 0;
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(state.epsilon, state.lf, state.df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      state.current_time, static_cast<float>(state.delta), 0.1);
       state.delta = 0.0;
       state.at = ChooseAction(S, state.st, state.epsilon);
@@ -203,16 +203,8 @@ RunLnsCoolingCycle(TSol &s, TSol &sBest, LnsConfig &cfg, LnsRunState &state,
     }
 
     if (runData.control == 1 && !S.empty()) {
-      double R = 0.0;
-      if (state.improv) {
-        R = 1;
-        state.improv = 0;
-      } else {
-        R = (std::abs(s.ofv) > 1e-9)
-                ? (sBest.ofv - s.ofv) / (std::abs(s.ofv) + 1e-9)
-                : 0;
-      }
-
+      const double R = state.improv ? 1.0 : 0.0;
+      state.improv = 0;
       UpdateQValue(S, state.st, state.at, R, state.lf, state.df);
     }
 

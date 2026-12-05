@@ -78,7 +78,6 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   double df = 0;         // discount factor
   double R = 0;          // reward
 
-  const double math_eps = 1e-9; // security margin for floating point denominator
   double delta = 0.0; // variance used to update the parameters of the Q-Learning method
   const float epsilon_min = 0.1; // minimum epsilon
   int st = 0;                    // current state
@@ -146,7 +145,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
   while (currentTime < GetEffectiveCycleTime(runData)) {
     // Q-Learning Update Phase (Pre-Action)
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+      SetQLParameter(epsilon, lf, df, GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 
@@ -231,12 +230,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
 
     // Q-Learning Reward Phase (Post-Action)
     if (runData.control == 1 && !S.empty()) {
-      if (cycleImprov) {
-        R = 1;
-      } else {
-        R = (std::abs(s.ofv) > math_eps) ? ((sBest.ofv - s.ofv) / (std::abs(s.ofv) + math_eps)) : 0.0;
-      }
-
+      R = cycleImprov ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
   }

@@ -121,7 +121,7 @@ void ILS(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Pre-Action
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 

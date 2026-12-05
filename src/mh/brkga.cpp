@@ -245,7 +245,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Update Phase (Pre-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+      SetQLParameter(epsilon, lf, df, GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), 0.1);
       delta = 0.0;
       at = ChooseAction(S, st, epsilon);
@@ -332,13 +332,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Reward Phase (Post-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      if (improv) {
-        R = 1.0 + 1.0 / (double)p;
-        improv = 0;
-      } else {
-        R = (std::abs(bestInd.ofv) > 1e-9) ? (bestInd.ofv - bestOff.ofv) / (std::abs(bestInd.ofv) + 1e-9) : 0;
-      }
-
+      R = improv ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
 

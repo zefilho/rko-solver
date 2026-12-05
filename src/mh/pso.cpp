@@ -20,7 +20,6 @@ struct PsoSwarm {
   std::vector<TSol> p_best;
   std::vector<std::vector<float>> v;
   TSol g_best;
-  double best_of_current = INFINITY;
   int best_generation = 0;
   int num_generations = 0;
   double delta = 0.0;
@@ -116,10 +115,6 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
     UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
                                       swarm.v[i], params, dim);
     solver.decodeSolution(swarm.x[i]);
-
-    if (swarm.x[i].ofv < swarm.best_of_current) {
-      swarm.best_of_current = swarm.x[i].ofv;
-    }
 
     if (swarm.x[i].ofv < swarm.p_best[i].ofv) {
       swarm.p_best[i] = swarm.x[i];
@@ -254,7 +249,6 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
       .p_best = std::move(Pbest),
       .v = std::move(V),
       .g_best = Gbest,
-      .best_of_current = INFINITY,
       .best_generation = bestGeneration,
       .num_generations = numGenerations,
       .delta = delta,
@@ -271,7 +265,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(swarm.delta), 0.1);
       swarm.delta = 0.0;
       at = ChooseAction(S, st, epsilon);
@@ -290,8 +284,6 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     // -----------------------------------------------------------------
     // PSO Evolution Phase
     // -----------------------------------------------------------------
-    swarm.best_of_current = INFINITY;
-
     if (EvolveParticles(swarm, params, solver, runData)) {
       improv = 1;
       UpdatePoolSolutions(swarm.g_best, method, runData.debug,
@@ -336,16 +328,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Reward Phase (Post-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      if (improv) {
-        R = 1;
-        improv = 0;
-      } else {
-        R = (std::abs(swarm.best_of_current) > 1e-9)
-                ? (swarm.g_best.ofv - swarm.best_of_current) /
-                      (std::abs(swarm.best_of_current) + 1e-9)
-                : 0;
-      }
-
+      R = improv ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
 

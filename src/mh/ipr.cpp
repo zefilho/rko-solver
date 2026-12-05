@@ -274,7 +274,7 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning: escolha online de (alphaBlock, typePR)
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      currentTime, delta, epsilon_min);
       delta = 0.0f;
 

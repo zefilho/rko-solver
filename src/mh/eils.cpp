@@ -131,7 +131,7 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
     if (newCycle) {
       if (runData.control == 1 && !S.empty() && !firstCycle) {
         SetQLParameter(epsilon, lf, df,
-                       std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                       GetEffectiveCycleTime(runData),
                        currentTime, static_cast<float>(delta), epsilon_min);
         delta = 0.0;
 
@@ -145,7 +145,7 @@ void EILS(const TRunData &runData, RkoSolver &solver) {
       } else if (runData.control == 1 && !S.empty()) {
         // First cycle: agent stays in its initial state (action "maintain")
         SetQLParameter(epsilon, lf, df,
-                       std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                       GetEffectiveCycleTime(runData),
                        currentTime, static_cast<float>(delta), epsilon_min);
         at = 0;
         for (int a = 0; a < static_cast<int>(S[st].Ai.size()); a++) {

@@ -84,7 +84,6 @@ struct DeGenerationState {
   double cr = 0.50;
   double f = 0.50;
   TSol best_ind;
-  double best_of_current = std::numeric_limits<double>::infinity();
   int best_generation = 0;
   int num_generations = 0;
   int improv = 0;
@@ -101,7 +100,7 @@ EvolveGenerationDE(const std::vector<TSol> &Pop, std::vector<TSol> &PopNew,
                    DeGenerationState &state, std::vector<int> &RKorder,
                    RkoSolver &solver, const TRunData &runData) {
   const double maxTimeRestart =
-      std::max(1e-9, static_cast<double>(runData.MAXTIME) * runData.restart);
+      std::max(1e-9, GetEffectiveCycleTime(runData));
 
   for (int i = 0; i < state.size_pop; ++i) {
     if (SOLVER_SHOULD_STOP) {
@@ -129,10 +128,6 @@ EvolveGenerationDE(const std::vector<TSol> &Pop, std::vector<TSol> &PopNew,
       } else {
         PopNew[i] = Pop[i];
       }
-    }
-
-    if (PopNew[i].ofv < state.best_of_current) {
-      state.best_of_current = PopNew[i].ofv;
     }
 
     if (PopNew[i].ofv < state.best_ind.ofv) {
@@ -186,7 +181,6 @@ void DE(const TRunData &runData, RkoSolver &solver) {
   double lf = 0.0;
   double df = 0.0;
   double R = 0.0;
-  const double math_eps = 1e-9;
   double delta = 0.0;
   const double epsilon_min = 0.1;
   int st = 0;
@@ -253,7 +247,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Pre-Action
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 
@@ -274,7 +268,6 @@ void DE(const TRunData &runData, RkoSolver &solver) {
         .cr = Cr,
         .f = F,
         .best_ind = bestInd,
-        .best_of_current = std::numeric_limits<double>::infinity(),
         .best_generation = bestGeneration,
         .num_generations = numGenerations,
         .improv = improv,
@@ -287,7 +280,6 @@ void DE(const TRunData &runData, RkoSolver &solver) {
       break;
     }
     bestInd = gen_state.best_ind;
-    const double bestOFcurrent = gen_state.best_of_current;
     bestGeneration = gen_state.best_generation;
     improv = gen_state.improv;
     delta = gen_state.delta;
@@ -322,14 +314,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
 
     // Q-Learning Reward Phase (Post-Action)
     if (runData.control == 1 && !S.empty()) {
-      if (improv) {
-        R = 1.0;
-      } else {
-        R = (std::abs(bestOFcurrent) > math_eps)
-                ? (bestInd.ofv - bestOFcurrent) /
-                      (std::abs(bestOFcurrent) + math_eps)
-                : 0.0;
-      }
+      R = improv ? 1.0 : 0.0;
       UpdateQValue(S, st, at, R, lf, df);
     }
 

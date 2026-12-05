@@ -267,7 +267,7 @@ struct BrkgaCsSearchState {
 [[nodiscard]] static bool CrossoverMating(const BrkgaCsParams &params,
                                           std::vector<TSol> &PopInter,
                                           const std::vector<TSol> &Pop,
-                                          double &bestOFV, RkoSolver &solver,
+                                          RkoSolver &solver,
                                           const TRunData &runData) {
   const auto eliteCount = static_cast<int>(params.pop_size * params.pe);
   const int dim = solver.getProblemDimension();
@@ -284,10 +284,6 @@ struct BrkgaCsSearchState {
     PopInter[i] = ParametricUniformCrossover(
         eliteCount, params.pop_size, params.pm, params.rhoe, Pop, dim);
     solver.decodeSolution(PopInter[i]);
-
-    if (PopInter[i].ofv < bestOFV) {
-      bestOFV = PopInter[i].ofv;
-    }
   }
   return true;
 }
@@ -397,7 +393,6 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
   double df = 0;         // discount factor
   double R = 0;          // reward
 
-  const double math_eps = 1e-9;
   double delta = 0.0;
   int st = 0;
   int at = 0;
@@ -471,7 +466,7 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Update Phase (Pre-Action)
     // -----------------------------------------------------------------
     if (runData.control == 1 && !S.empty()) {
-      SetQLParameter(epsilon, lf, df, std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+      SetQLParameter(epsilon, lf, df, GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), 0.1);
       delta = 0.0;
       at = ChooseAction(S, st, epsilon);
@@ -501,8 +496,7 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
         .pm = pm,
         .rhoe = rhoe,
     };
-    double bestOFV = INFINITY;
-    if (!CrossoverMating(cs_params, PopInter, Pop, bestOFV, solver, runData)) {
+    if (!CrossoverMating(cs_params, PopInter, Pop, solver, runData)) {
       break;
     }
 
@@ -547,21 +541,7 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
       }
     }
 
-    // -----------------------------------------------------------------
-    // Q-Learning Reward Phase (Post-Action)
-    // -----------------------------------------------------------------
-    if (runData.control == 1 && !S.empty()) {
-      if (improv) {
-        R = 1.0 + 1.0 / (double)p;
-        improv = 0;
-      } else {
-        R = (std::abs(bestOFV) > math_eps) ? (bestInd.ofv - bestOFV) / (std::abs(bestOFV) + math_eps) : 0;
-      }
-
-      UpdateQValue(S, st, at, R, lf, df);
-    }
-
-    // Local Search in Communities
+    // Local Search in Communities (Doc v3 Algorithm 14: before QLUpdate)
     if (noImprovBRKGA == 0 || noImprovBRKGA > 10) {
       BrkgaCsSearchState ls_state{
           .best_ind = bestInd,
@@ -573,11 +553,22 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
       };
       if (ApplyCommunityLocalSearch(Pop, cs_params, ls_state, RKorder, solver,
                                     runData)) {
+        if (ls_state.best_ind.ofv < bestInd.ofv) {
+          improv = 1;
+        }
         bestInd = ls_state.best_ind;
         bestGeneration = ls_state.best_generation;
         noImprovBRKGA = ls_state.no_improv_brkga;
         delta = ls_state.delta;
       }
+    }
+
+    // -----------------------------------------------------------------
+    // Q-Learning Reward Phase (Post-Action)
+    // -----------------------------------------------------------------
+    if (runData.control == 1 && !S.empty()) {
+      R = improv ? 1.0 : 0.0;
+      UpdateQValue(S, st, at, R, lf, df);
     }
 
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);

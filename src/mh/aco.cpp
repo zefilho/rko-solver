@@ -189,7 +189,7 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
   double df = 0.0;
   double R = 0.0;
   double delta = 0.0;
-  const double epsilon_min = 0.05; // ACO.h:211
+  const double epsilon_min = 0.1; // Doc v3 Table 4
   int st = 0;
   int at = 0;
 
@@ -258,7 +258,7 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
     // Q-Learning Pre-Action
     if (runData.control == 1 && !S.empty()) {
       SetQLParameter(epsilon, lf, df,
-                     std::max(1, static_cast<int>(std::ceil(GetEffectiveCycleTime(runData)))),
+                     GetEffectiveCycleTime(runData),
                      currentTime, static_cast<float>(delta), epsilon_min);
       delta = 0.0;
 

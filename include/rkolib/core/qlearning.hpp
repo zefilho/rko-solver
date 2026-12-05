@@ -44,7 +44,7 @@ void UpdateQValue(std::vector<TState> &S, int &st, int at, double R, double lf,
 void SetQLParameter(float current_time, int max_time,
                     QlCosineSchedule &schedule);
 
-void SetQLParameter(double &epsilon, double &lf, double &df, int MAXTIME,
+void SetQLParameter(double &epsilon, double &lf, double &df, double cycleTime,
                     float currentTime, float delta, double epsilon_min = 0.1);
 
 } // namespace rkolib::core
