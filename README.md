@@ -30,9 +30,9 @@ The framework is split into two independent binaries:
 2. **The Problem Plugins (`.so` / `.dll`)**: Independent shared libraries loaded via `dlopen`/`dlsym` (`std::bit_cast`) or `LoadLibrary`/`GetProcAddress` that implement the `rkolib::core::IProblem` interface.
 
 ### Key Features
-- **15 Registered Metaheuristics**: `SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `LNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO` ($\text{ACO}_{\mathbb{R}}$), `IPR`, and `MultiStart`.
+- **15 Registered Metaheuristics (`RKO v3`)**: `SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO` ($\text{ACO}_{\mathbb{R}}$), `IPR`, and `MultiStart`.
 - **Online Q-Learning Parameter Control (`control_mode: 1`)**: $O(|\mathcal{S}| \cdot m)$ M/D/A adjacent topology, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), exploration floor ($\varepsilon_{\min} = 0.1$, `0.05` in `ACO`), conditional `UpdateMaxQ`, and thread-safe Q-Table persistence (`results/QTable_<method>.txt`).
-- **Decoupled `RVND` & Deterministic Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS`, `InvertLS`, and `FareyLS`, while `NelderMeadSearch` triggers deterministically across all 13 search metaheuristics via `tau_min_nm` and `tau_max_nm`.
+- **4-Neighborhood `RVND` & Deterministic Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS` ($O(20n)$), `InvertLS`, `FareyLS`, and `ChaosLS` (20-exploration cap), while `NelderMeadSearch` (`it <= n && ev < n`) triggers deterministically across all 13 search metaheuristics via `tau_min_nm` and `tau_max_nm`.
 - **Implicit Path-Relinking (`IPR`)**: Contiguous block partitioning with 6 strategies (`kOneWay`, `kBackForth`, `kMixed`, `kGrapr`, `kTruncated`, `kExternal`) controlled online by an 18-state Q-Learning agent.
 - **Multi-Objective Optimization & Anti-Drift Sync**: Native support for `Tchebycheff`, `WeightedSum`, Ideal/Nadir-normalized `Gini_Coefficient`, and `Lexicographic_MinMax` scalarizers, dynamic or fixed reference points (`ideal_point`, `nadir_point`, `fixed_ideal_point`, `fixed_nadir_point`), and automatic `rescalarizePool`.
 - **Three Elite Pool Diversity Policies (`poolUpdateMethod`)**: Tactical Cosine Similarity (`0`), NSGA-II Pareto Ranking & Crowding Distance (`1`), and Spatial Frontier Niche Geometry (`2`).
@@ -92,7 +92,7 @@ metaheuristics:
   - BRKGA-CS
   - PSO
   - GA
-  - LNS
+  - ALNS
   - GRASP
   - IPR
   - DE

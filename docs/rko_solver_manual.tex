@@ -112,7 +112,7 @@
 \maketitle
 
 \begin{abstract}
-Este documento apresenta a especificação matemática, algorítmica e de engenharia de software da versão moderna em \textbf{C++20} do framework \textbf{Random-Key Optimizer (\texttt{rko-solver})}. O sistema desacopla completamente o motor de otimização contínua em $[0,1)^n$ da lógica específica de cada problema combinatório por meio de \emph{plugins dinâmicos} (\texttt{.so}/\texttt{.dll}). São detalhados: (i) o modelo de concorrência assíncrona em OpenMP com geradores livres de \emph{false sharing} (\texttt{PaddedRng}) e seções críticas dedicadas; (ii) o núcleo de avaliação multiobjetivo com atualização dinâmica dos pontos Ideal e Nadir, re-escalarização atômica anti-\emph{drift} e quatro estratégias de escalarização (\emph{Tchebycheff}, \emph{Soma Ponderada}, \emph{Coeficiente de Gini Normalizado} e \emph{Lexicographic Min-Max}); (iii) o gerenciamento do pool cooperativo de elite com três políticas de diversidade (\emph{Similaridade de Cosseno}, \emph{NSGA-II} e \emph{Geometria Espacial de Nichos}); (iv) a busca local \texttt{RVND} desacoplada e o gatilho temporal determinístico para \texttt{NelderMeadSearch} com retroalimentação populacional/trajetória; (v) o controlador online por \emph{Q-Learning} com topologia adjacente M/D/A por \texttt{stride} em $O(|\mathcal{S}|\cdot m)$, limitador relativo \texttt{ComputeDelta} e persistência de tabela $Q$; e (vi) o catálogo completo das \textbf{15 meta-heurísticas} registradas (\textbf{14 meta-heurísticas ativas} em \texttt{config.yaml} mais \texttt{MultiStart}), incluindo \texttt{EILS} com 5 níveis progressivos de perturbação e Q-Learning por ciclo, \texttt{GRASP} contínuo com busca em linha bidirecional e RCL adaptativa, \texttt{IPR} com 6 estratégias de reconexão de caminhos, \texttt{DE}, \texttt{TS}, $\text{ACO}_{\mathbb{R}}$ e todos os alinhamentos algorítmicos com o RKO em C, acompanhados de seis exemplos numéricos resolvidos passo a passo e um tutorial completo de desenvolvimento de plugin.
+Este documento apresenta a especificação matemática, algorítmica e de engenharia de software da versão moderna em \textbf{C++20} do framework \textbf{Random-Key Optimizer (\texttt{rko-solver})} alinhada integralmente à especificação \textbf{RKO v3}. O sistema desacopla completamente o motor de otimização contínua em $[0,1)^n$ da lógica específica de cada problema combinatório por meio de \emph{plugins dinâmicos} (\texttt{.so}/\texttt{.dll}). São detalhados: (i) o modelo de concorrência assíncrona em OpenMP com ciclos de orçamento encurtado ($T_c = \min\{r T_{\max}, T_{\max} - \text{elapsed}\}$), \emph{deadline} global em \texttt{steady\_clock}, geradores livres de \emph{false sharing} (\texttt{PaddedRng}) e seções críticas dedicadas; (ii) o núcleo de avaliação multiobjetivo com atualização dinâmica dos pontos Ideal e Nadir, re-escalarização atômica anti-\emph{drift} e quatro estratégias de escalarização (\emph{Tchebycheff}, \emph{Soma Ponderada}, \emph{Coeficiente de Gini Normalizado} e \emph{Lexicographic Min-Max}); (iii) o gerenciamento do pool cooperativo de elite com pré-filtro atômico \emph{lock-free} e três políticas de diversidade (\emph{Similaridade de Cosseno}, \emph{NSGA-II} e \emph{Geometria Espacial de Nichos}); (iv) os operadores compartilhados v3 (\texttt{ReflectKey}, \texttt{ShakeSolution} com 5 movimentos, \texttt{Blending} com $\mu=0.01$), a busca local \texttt{RVND} com 4 vizinhanças (incluindo \texttt{ChaosLS} e \texttt{SwapLS} linear $20n$, teto de 20 explorações) e o gatilho temporal determinístico para \texttt{NelderMeadSearch} ($\text{it} \le n \land \text{ev} < n$); (v) o controlador online por \emph{Q-Learning} padronizado com recompensa binária universal $R \in \{0, 1\}$, $\varepsilon_{\min} = 0.1$, \texttt{double cycleTime} e persistência condicional (\texttt{qtable\_load}/\texttt{qtable\_save}); e (vi) o catálogo completo das \textbf{15 meta-heurísticas} registradas (\textbf{14 ativas} em \texttt{config.yaml} mais \texttt{MultiStart}), incluindo o novo \texttt{ALNS}, \texttt{SA} com temperatura relativa, \texttt{TS} com 5 movimentos adaptativos, \texttt{EILS}, \texttt{GRASP}, \texttt{IPR}, \texttt{BRKGA}/\texttt{BRKGA-CS}, \texttt{GA}, \texttt{DE}, \texttt{PSO} e $\text{ACO}_{\mathbb{R}}$.
 \end{abstract}
 
 \tableofcontents
@@ -177,16 +177,19 @@ struct TSol {
 };
 
 struct TRunData {
-    int strategy;             // Busca local: 1 = First Improvement, 2 = Best Improvement
-    int control;              // Parametros: 0 = Offline, 1 = Online (Q-Learning)
-    int MAXTIME;              // Tempo limite por execucao em segundos (CLI -t/--time)
-    int MAXRUNS;              // Numero de execucoes independentes
-    int debug;                // 0 = grava em arquivos results/, 1 = logs em tela
-    float restart;            // Fracao de MAXTIME para disparo de restart (ex.: 1.0)
-    int sizePool;             // Tamanho base do pool de elite (dobrado se M > 1)
-    int poolUpdateMethod = 0; // 0 = Cosseno, 1 = NSGA-II, 2 = Geometria Espacial
-    float tauMinNM = 0.005f;  // Fracao minima de MAXTIME entre chamadas Nelder-Mead
-    float tauMaxNM = 0.20f;   // Fracao maxima de MAXTIME sem chamada Nelder-Mead
+    int strategy = 1;           // Busca local: 1 = First Improvement, 2 = Best Improvement
+    int control = 0;            // Parametros: 0 = Offline, 1 = Online (Q-Learning)
+    int MAXTIME = 1;            // Tempo limite por execucao em segundos (CLI -t/--time)
+    int MAXRUNS = 1;            // Numero de execucoes independentes
+    int debug = 0;              // 0 = grava em arquivos results/, 1 = logs em tela
+    float restart = 1.0f;       // Fracao r de MAXTIME de cada ciclo (1.0 = ciclo unico)
+    int sizePool = 10;          // Tamanho base do pool de elite (dobrado se M > 1)
+    int poolUpdateMethod = 0;   // 0 = Cosseno, 1 = NSGA-II, 2 = Geometria Espacial
+    float tauMinNM = 0.005f;    // Fracao minima de MAXTIME entre chamadas Nelder-Mead
+    float tauMaxNM = 0.20f;     // Fracao maxima de MAXTIME sem chamada Nelder-Mead
+    unsigned int seed = 0;      // 0 = relogio; >0 = semente base deterministica (--seed)
+    int qtableLoad = 0;         // 1 = carrega Q-Table salva no inicio (padrao 0)
+    int qtableSave = 1;         // 1 = salva Q-Table ao final do ciclo (padrao 1)
 };
 \end{lstlisting}
 
@@ -218,7 +221,7 @@ struct alignas(64) PaddedRng {
     std::mt19937 engine;
 };
 \end{lstlisting}
-No início de cada rodada, \texttt{setSeed(baseSeed, min\_threads)} pré-aloca o vetor \texttt{rngs\_} com folga para todas as threads OpenMP e inicializa cada \texttt{engine} com semente determinística espaçada por multiplicador primo (\texttt{baseSeed + i * 104729}), garantindo sequências descorrelacionadas e velocidade máxima sem bloqueios na macro \texttt{SOLVER\_RNG}.
+No início de cada rodada, \texttt{executeRun} calcula a semente base (\texttt{seed + runIndex * 1000003U} quando \texttt{seed != 0}, ou relógio monotônico quando \texttt{seed == 0}), e \texttt{setSeed(baseSeed, min\_threads)} pré-aloca o vetor \texttt{rngs\_} inicializando cada \texttt{engine} com semente espaçada por multiplicador primo (\texttt{baseSeed + i * 104729}). No início de cada ciclo paralelo (\texttt{executeParallelMethods}), o bloco \texttt{\#pragma omp single} define o orçamento efetivo encurtado $T_c = \min\{r \cdot T_{\max},\; T_{\max} - \text{elapsed}\}$ via \texttt{ctx.setCycleBudget(now, Tc)}; tanto \texttt{get\_time\_in\_seconds()} quanto \texttt{SOLVER\_SHOULD\_STOP} consultam \texttt{std::chrono::steady\_clock}, interrompendo prontamente buscas locais longas ao atingir o \emph{deadline} global.
 
 \subsection{Protocolo de Seções Críticas Nomeadas}
 
@@ -346,18 +349,18 @@ Para problemas mono-objetivo ($M=1$), o pool tem tamanho $P = \text{\texttt{size
 
 \subsection{Filtro Guardião e as Três Políticas de Atualização}
 
-Ao receber uma candidata $\mathbf{s}$, \texttt{UpdatePoolSolutions} executa inicialmente um \textbf{Filtro Global}:
+Ao receber uma candidata $\mathbf{s}$, \texttt{UpdatePoolSolutions} executa primeiro um \textbf{Pré-Filtro Atômico \emph{Lock-Free}} (exclusivamente quando $M = 1$ ou \texttt{poolUpdateMethod == 0}): se o pool estiver cheio e $s.\text{ofv} \ge \text{\texttt{ctx.getWorstPoolOfv()}}$, a candidata é descartada imediatamente \emph{sem disputar} \texttt{pool\_lock}. Em políticas multiobjetivo Pareto (\texttt{1} e \texttt{2}), o pré-filtro escalar é ignorado para jamais descartar soluções não-dominadas de Rank 1. Dentro de \texttt{\#pragma omp critical(pool\_lock)}, executa-se o \textbf{Filtro Global} (\texttt{IsDuplicateOrDominated}):
 \begin{itemize}[leftmargin=*]
   \item \textbf{Rejeição de Clones}: Rejeita $\mathbf{s}$ se já existir $\mathbf{p} \in \text{Pool}$ com $\max_k |p.\text{objs}[k] - s.\text{objs}[k]| \le 10^{-9}$ (multiobjetivo) ou $|p.\text{ofv} - s.\text{ofv}| < 10^{-9}$ (mono-objetivo).
   \item \textbf{Rejeição por Dominância Estrita} ($M > 1$): Rejeita $\mathbf{s}$ se existir $\mathbf{p} \in \text{Pool}$ tal que $p.\text{objs}[k] \le s.\text{objs}[k] + 10^{-9}$ para todo $k$ e $p.\text{objs}[k'] < s.\text{objs}[k'] - 10^{-9}$ para algum $k'$.
 \end{itemize}
 
-Se aprovada, $\mathbf{s}$ recebe \texttt{s.best\_time} relativo ao início da rodada e \texttt{s.nameMH}, sendo avaliada conforme \texttt{poolUpdateMethod}:
+Se aprovada, $\mathbf{s}$ recebe \texttt{s.best\_time} relativo ao início da rodada e \texttt{s.nameMH}, sendo avaliada conforme \texttt{poolUpdateMethod} (atualizando ao final \texttt{ctx.refreshPoolAtomics(pool\_size)}):
 
 \paragraph{Método 0 --- Substituição Tática por Similaridade de Cosseno (Padrão / Mono-Objetivo):}
-Se $s.\text{ofv} < \text{Pool}[P-1].\text{ofv}$, em vez de simplesmente descartar a última posição, o solver protege a diversidade genética procurando na \textbf{metade inferior do pool} ($i \in \{\max(1, \lfloor P/2 \rfloor), \dots, P-1\}$ com $\text{Pool}[i].\text{ofv} > s.\text{ofv}$) o indivíduo mais similar a $\mathbf{s}$ no espaço de chaves aleatórias:
+Se $s.\text{ofv} < \text{Pool}[P-1].\text{ofv}$, em vez de simplesmente descartar a última posição, o solver protege a diversidade genética procurando entre \textbf{todas} as soluções do pool estritamente piores que $\mathbf{s}$ ($0 \le i < P$ com $\text{Pool}[i].\text{ofv} > s.\text{ofv}$) o indivíduo mais similar no espaço de chaves aleatórias:
 \begin{equation}
-  i^* = \arg\max_{\substack{\lfloor P/2 \rfloor \le i < P \\ \text{Pool}[i].\text{ofv} > s.\text{ofv}}}
+  i^* = \arg\max_{\substack{0 \le i < P \\ \text{Pool}[i].\text{ofv} > s.\text{ofv}}}
   \frac{\langle \mathbf{s}.\text{rk},\; \text{Pool}[i].\text{rk} \rangle}{\|\mathbf{s}.\text{rk}\|_2 \, \|\text{Pool}[i].\text{rk}\|_2},
 \end{equation}
 substituindo $\text{Pool}[i^*] \leftarrow \mathbf{s}$ e reordenando o pool por \texttt{ofv}.
@@ -391,33 +394,35 @@ Suponha um pool de tamanho $P=4$ ordenado por \texttt{ofv}, onde as duas última
 
 Todas as meta-heurísticas compartilham um conjunto unificado de operadores contínuos sobre $[0,1)^n$ implementados em \texttt{src/core/method.cpp}.
 
-\subsection{Perturbação (\texttt{ShakeSolution}) e Combinação (\texttt{Blending})}
+\subsection{Reflexão (\texttt{ReflectKey}), Perturbação (\texttt{ShakeSolution}) e Combinação (\texttt{Blending})}
 
 \begin{itemize}[leftmargin=*]
-  \item \textbf{\texttt{ShakeSolution(s, betaMin, betaMax, n)}}: Sorteia a intensidade $I = \lfloor n \cdot \mathcal{U}(\beta_{\min}, \beta_{\max}) \rfloor + 1$. Em cada um dos $I$ passos, escolhe uniformemente uma modificação entre 4 movimentos: (1) reamostragem aleatória $x_i \leftarrow \mathcal{U}(0,1)$; (2) inversão complementar $x_i \leftarrow 1 - x_i$; (3) troca (\emph{swap}) entre duas posições aleatórias $x_i \leftrightarrow x_j$; ou (4) troca adjacente $x_i \leftrightarrow x_{(i+1) \bmod n}$.
-  \item \textbf{\texttt{Blending($\mathbf{s}^{(1)}, \mathbf{s}^{(2)}$, factor, n)}}: Combina duas soluções $\mathbf{s}^{(1)}$ e $\mathbf{s}^{(2)}$ chave a chave: com probabilidade $0.02$ aplica mutação $\mathcal{U}(0,1)$; caso contrário, com probabilidade $0.5$ herda $s^{(1)}_j$, e nos outros $50\%$ atribui $s^{(2)}_j$ (se $\text{factor} = 1$) ou o reflexo complementar $\text{clamp}(1.0 - s^{(2)}_j,\, 0,\, 0.9999999)$ (se $\text{factor} = -1$, usado na reflexão/expansão do Nelder-Mead).
+  \item \textbf{\texttt{ReflectKey(double v)}}: Utilitário \texttt{inline noexcept} que reflete chaves fora de $[0, 1)$ de volta ao hipercubo semiaberto (reduzindo módulo período $2.0$ se $|v| > 10^6$), utilizado por \texttt{ChaosLS}, \texttt{DE}, \texttt{PSO} e \texttt{TS}.
+  \item \textbf{\texttt{ShakeSolution(s, betaMin, betaMax, n)}}: Calcula $K = \min\{n,\; \lfloor \beta n \rfloor + 1\}$ com $\beta \sim \mathcal{U}(\beta_{\min}, \beta_{\max})$ e aplica até $K$ modificações sorteadas uniformemente entre \textbf{5 movimentos}: (1) reamostragem aleatória $x_i \leftarrow \mathcal{U}(0,1)$; (2) espelhamento $x_i \leftarrow 1 - x_i$; (3) troca (\emph{swap}) $x_i \leftrightarrow x_j$; (4) troca adjacente $x_i \leftrightarrow x_{i+1}$; e (5) \textbf{\emph{Block reversal}} sobre a permutação ordenada das chaves $\pi$, revertendo um bloco de comprimento $\ell \in [2, \max(2, K - k)]$ (movimento 2-opt para decodificadores por ordenação).
+  \item \textbf{\texttt{Blending($\mathbf{s}^{(1)}, \mathbf{s}^{(2)}$, factor, n)}}: Combina duas soluções chave a chave: com probabilidade $\mu = 0.01$ (Tabela 4 da v3) aplica mutação $\mathcal{U}(0,1)$; caso contrário, com probabilidade $\rho = 0.5$ herda $s^{(1)}_j$, e nos outros $50\%$ atribui $s^{(2)}_j$ (se $\text{factor} = 1$) ou o reflexo complementar $\text{clamp}(1.0 - s^{(2)}_j,\, 0,\, 0.9999999)$ (se $\text{factor} = -1$).
 \end{itemize}
 
-\subsection{Busca em Vizinhança Variável Randomizada (\texttt{RVND}) Desacoplada}
+\subsection{Busca em Vizinhança Variável Randomizada (\texttt{RVND}) com 4 Vizinhanças}
 
-O procedimento \texttt{RVND} explora três vizinhanças dedicadas a chaves aleatórias sobre uma permutação embaralhada de índices \texttt{RKorder}, respeitando a estratégia global (\texttt{strategy = 1} para \emph{First Improvement} ou \texttt{2} para \emph{Best Improvement}):
+O procedimento \texttt{RVND} explora \textbf{quatro} vizinhanças dedicadas a chaves aleatórias com teto de \textbf{$5 \times 4 = 20$ explorações} (\texttt{kMaxExplorations = 20}), respeitando \texttt{strategy} (\texttt{1} = \emph{First Improvement}, \texttt{2} = \emph{Best Improvement}) e o \emph{deadline} global via \texttt{SOLVER\_SHOULD\_STOP}:
 \begin{enumerate}[leftmargin=*]
-  \item \textbf{\texttt{SwapLS}}: Testa trocas de pares $(x_{\pi(i)}, x_{\pi(j)})$ para $0 \le i < n-1$ e $i < j < n$ ($O(n^2)$ avaliações no pior caso).
-  \item \textbf{\texttt{InvertLS}}: Inverte individualmente cada chave $x_{\pi(i)} \leftarrow 1 - x_{\pi(i)}$ ($O(n)$ avaliações).
+  \item \textbf{\texttt{SwapLS}}: Avalia $M = \min\{n(n-1)/2,\; 20n\}$ pares --- enumeração completa quando $n(n-1)/2 \le 20n$, ou amostra aleatória de $20n$ pares distintos para custo linear $O(n)$.
+  \item \textbf{\texttt{InvertLS} (\emph{Mirror LS})}: Inverte individualmente cada chave $x_{\pi(i)} \leftarrow 1 - x_{\pi(i)}$ ($O(n)$ avaliações).
   \item \textbf{\texttt{FareyLS}}: Para cada posição $\pi(i)$, amostra novos valores dentro dos 18 subintervalos consecutivos da sequência de Farey de ordem 7:
   \[
     \mathcal{F}_7 = \left\{0, \tfrac{1}{7}, \tfrac{1}{6}, \tfrac{1}{5}, \tfrac{1}{4}, \tfrac{2}{7}, \tfrac{1}{3}, \tfrac{2}{5}, \tfrac{3}{7}, \tfrac{1}{2}, \tfrac{4}{7}, \tfrac{3}{5}, \tfrac{2}{3}, \tfrac{5}{7}, \tfrac{3}{4}, \tfrac{4}{5}, \tfrac{5}{6}, \tfrac{6}{7}, 1\right\},
   \]
   explorando transições discretas de ordenação induzidas por limiares racionais ($18n$ avaliações).
+  \item \textbf{\texttt{ChaosLS}}: Integra o atrator de Lorenz ($\sigma = 10, \varrho = 28, b = 8/3, \Delta t = 0.01$, método de Heun de dois passos, \emph{burn-in} de 500 passos e 20 passos/movimento) acoplado ao mapa logístico $x_{k+1} = 4 x_k (1 - x_k)$ ($u = \frac{2}{\pi}\arcsin\sqrt{x}$) com raio adaptativo ($r_0 = 0.2, r_{\min} = 0.01, r_{\max} = 0.5$, contração $0.7\times$ em melhoria e expansão $1.5\times$ a cada $n$ falhas) ao longo de $18n$ movimentos com reflexão via \texttt{ReflectKey}.
 \end{enumerate}
 
-No \texttt{RVND}, a lista de vizinhanças candidatas é inicializada com $\text{NSL} = \{1, 2, 3\}$ (\texttt{SWAP}, \texttt{INVERT}, \texttt{FAREY}). A cada passo sorteia-se uniformemente $\text{pos} \in \{0, \dots, |\text{NSL}|-1\}$; se a vizinhança melhorar \texttt{s.ofv}, \texttt{NSL} é restaurada para $\{1, 2, 3\}$; caso contrário, \texttt{NSL[pos]} é removida até $\text{NSL} = \emptyset$. O \texttt{NelderMeadSearch} foi \textbf{removido de dentro do \texttt{RVND}} para evitar explosão combinatória de custo em meta-heurísticas baseadas em trajetória.
+No \texttt{RVND}, a lista $\text{NSL} = \{1, 2, 3, 4\}$ (\texttt{SWAP}, \texttt{INVERT}, \texttt{FAREY}, \texttt{CHAOS}) é restaurada a cada melhoria e encerra quando $\text{NSL} = \emptyset$, $\text{it} = 20$ ou \texttt{SOLVER\_SHOULD\_STOP}.
 
 \subsection{\texttt{NelderMeadSearch} Acoplado ao Pool e Gatilho Temporal (\texttt{tauMinNM} / \texttt{tauMaxNM})}
 
-O método \texttt{NelderMeadSearch($\mathbf{x}_1$, solver)} constrói um simplex de 3 vértices $(\mathbf{x}_1, \mathbf{x}_2, \mathbf{x}_3)$ sorteando $\mathbf{x}_2$ e $\mathbf{x}_3$ diretamente do \texttt{SOLVER\_POOL} (sob \texttt{pool\_lock}). Após ordenar $f(\mathbf{x}_1) \le f(\mathbf{x}_2) \le f(\mathbf{x}_3)$ e calcular o centroide $\mathbf{x}_0 = \text{Blending}(\mathbf{x}_1, \mathbf{x}_2, +1)$, executa até $\max(10, \lfloor n e^{-2} \rfloor)$ iterações sem melhoria usando operadores de \emph{Reflexão} ($\mathbf{x}_r = \text{Blending}(\mathbf{x}_0, \mathbf{x}_3, -1)$), \emph{Expansão} ($\mathbf{x}_e = \text{Blending}(\mathbf{x}_r, \mathbf{x}_0, -1)$), \emph{Contração Externa/Interna} e \emph{Encolhimento} (\emph{Shrink}).
+O método \texttt{NelderMeadSearch($\mathbf{x}_1$, solver)} constrói um simplex de 3 vértices $(\mathbf{x}_1, \mathbf{x}_2, \mathbf{x}_3)$ sorteando $\mathbf{x}_2$ e $\mathbf{x}_3$ do \texttt{SOLVER\_POOL} (sob \texttt{pool\_lock}), ordena $f(\mathbf{x}_1) \le f(\mathbf{x}_2) \le f(\mathbf{x}_3)$, gera o centroide $\mathbf{x}_0 = \text{Blending}(\mathbf{x}_1, \mathbf{x}_2, +1)$ definindo $\mathbf{x}_{\text{best}} \leftarrow \mathbf{x}_0$, e executa enquanto \texttt{iter\_count <= n \&\& eval\_count < n \&\& !SOLVER\_SHOULD\_STOP} usando \emph{Reflexão}, \emph{Expansão}, \emph{Contração} e \emph{Shrink}. Na saída única, retorna $\mathbf{x}_1 \leftarrow \mathbf{x}_{\text{best}}$ somente se $f(\mathbf{x}_{\text{best}}) < f(\mathbf{x}_1^{\text{orig}})$, preservando $\mathbf{x}_1^{\text{orig}}$ caso contrário.
 
-Para equilibrar intensificação e orçamento de tempo, todas as \textbf{13 meta-heurísticas de busca} (\texttt{SA}, \texttt{ILS}, \texttt{EILS}, \texttt{VNS}, \texttt{GRASP}, \texttt{LNS}, \texttt{TS}, \texttt{BRKGA}, \texttt{BRKGA-CS}, \texttt{GA}, \texttt{PSO}, \texttt{DE} e \texttt{ACO}) acionam o \texttt{NelderMeadSearch} por meio de um \textbf{gatilho determinístico baseado em tempo}:
+Para equilibrar intensificação e orçamento de tempo, todas as \textbf{13 meta-heurísticas de busca} (\texttt{SA}, \texttt{ILS}, \texttt{EILS}, \texttt{VNS}, \texttt{GRASP}, \texttt{ALNS}, \texttt{TS}, \texttt{BRKGA}, \texttt{BRKGA-CS}, \texttt{GA}, \texttt{PSO}, \texttt{DE} e \texttt{ACO}) acionam o \texttt{NelderMeadSearch} por meio do \textbf{gatilho determinístico baseado em tempo}:
 \begin{equation}
   \text{Disparar NM} \iff
   \big(\text{improv} = 1 \;\land\; \Delta t_{\text{NM}} \ge \tau_{\min} T_{\max}\big)
@@ -425,7 +430,7 @@ Para equilibrar intensificação e orçamento de tempo, todas as \textbf{13 meta
   \big(\Delta t_{\text{NM}} \ge \tau_{\max} T_{\max}\big),
   \label{eq:gatilho_nm}
 \end{equation}
-onde $\Delta t_{\text{NM}} = t_{\text{atual}} - t_{\text{último NM}}$, $\tau_{\min} = \text{\texttt{tau\_min\_nm}}$ (padrão $0.005$) e $\tau_{\max} = \text{\texttt{tau\_max\_nm}}$ (padrão $0.20$). Em todas as meta-heurísticas, a flag \texttt{improv} é explicitamente reiniciada (\texttt{improv = 0}) no início de cada iteração/geração; isso garante que, mesmo em modo offline (\texttt{control = 0}, onde o bloco de recompensa do Q-Learning não é executado), a condição $\text{improv} = 1$ reflita estritamente uma melhoria recém-descoberta na iteração corrente, evitando disparos contínuos a cada $\tau_{\min} T_{\max}$. Adicionalmente, toda melhoria obtida pelo \texttt{NelderMeadSearch} retroalimenta a trajetória ativa (\texttt{s} ou \texttt{sCurrent}) ou a população/enxame (\texttt{Pop} no \texttt{GA}, \texttt{Pbest} no \texttt{PSO}, \texttt{Pop[0]} no \texttt{BRKGA}/\texttt{BRKGA-CS}, \texttt{archive[0]} no \texttt{ACO}).
+onde $\Delta t_{\text{NM}} = t_{\text{atual}} - t_{\text{último NM}}$, $\tau_{\min} = \text{\texttt{tau\_min\_nm}}$ (padrão $0.005$) e $\tau_{\max} = \text{\texttt{tau\_max\_nm}}$ (padrão $0.20$). Toda melhoria obtida pelo \texttt{NelderMeadSearch} retroalimenta a trajetória ativa (\texttt{s} ou \texttt{sCurrent}) ou substitui o \textbf{pior} elemento da população/enxame (\texttt{PopNew} no \texttt{GA}/\texttt{DE}, \texttt{Pbest} no \texttt{PSO}, ou \texttt{Pop[0]}/\texttt{T[0]} no \texttt{BRKGA}/\texttt{BRKGA-CS}/\texttt{ACO}).
 
 \begin{exemplobox}{Linha do Tempo do Gatilho Determinístico do Nelder-Mead}
 Considere uma execução com $T_{\max} = 60\text{s}$, $\tau_{\min} = 0.005 \implies \tau_{\min} T_{\max} = 0.30\text{s}$ e $\tau_{\max} = 0.20 \implies \tau_{\max} T_{\max} = 12.0\text{s}$, iniciando com $t_{\text{último NM}} = 0.0\text{s}$:
@@ -527,20 +532,20 @@ A política de seleção de ações \texttt{ChooseAction} é $\varepsilon$-gulos
 \end{equation}
 O teto $\delta_{\max} = 0.1$ impede que um único salto abrupto (por exemplo, sair de uma solução inicial penalizada ou cruzar $f^*_{\text{old}} \approx 0$) colapse $\varepsilon \to 0$ logo nos primeiros segundos. Caso ocorram melhorias tanto na busca principal quanto no \texttt{NelderMeadSearch} na mesma geração, acumula-se $\delta \leftarrow \max(\delta, \text{ComputeDelta}(\cdot))$.
 
-No início da iteração seguinte, \texttt{SetQLParameter} atualiza $\varepsilon$, a taxa de aprendizado $\alpha_t$ (\texttt{lf}) e o fator de desconto $\gamma$ (\texttt{df}):
+No início da época seguinte, \texttt{SetQLParameter} (com \texttt{double cycleTime} = $T_c$ efetivo do ciclo) atualiza $\varepsilon$, a taxa de aprendizado $\alpha_t$ (\texttt{lf}) e o fator de desconto $\gamma$ (\texttt{df}):
 \begin{equation}
   \varepsilon \leftarrow \max\!\big(\varepsilon_{\min},\; \varepsilon \cdot (1 - \text{clamp}(\delta, 0, 1))\big),
   \qquad
-  \text{lf} = \max\!\left(0.01,\; 1.0 - 0.9\,\frac{t}{T_{\max}}\right),
+  \text{lf} = \max\!\left(0.01,\; 1.0 - 0.9\,\frac{t}{\max(10^{-6}, T_c)}\right),
   \qquad
   \text{df} = 0.8,
   \label{eq:setql}
 \end{equation}
-onde $\varepsilon_{\min} = 0.10$ na maioria das MHs ($\varepsilon_{\min} = 0.05$ no $\text{ACO}_{\mathbb{R}}$). O módulo também disponibiliza uma sobrecarga de \emph{Cosine Annealing with Warm Restarts} encapsulada no \emph{Parameter Object} \texttt{QlCosineSchedule} (\texttt{SetQLParameter(current\_time, max\_time, schedule)}), empregando \texttt{std::numbers::pi} para decair $\varepsilon_{\max} \leftarrow \max(\varepsilon_{\min}, \varepsilon_{\max} - 0.1)$ a cada época $T_i = \max(1, \lfloor 0.1 T_{\max} \rfloor)$, e manipula arquivos via \texttt{std::filesystem::path}.
+onde $\varepsilon_{\min} = 0.10$ é padronizado em \textbf{todas} as 14 meta-heurísticas com Q-Learning (incluindo $\text{ACO}_{\mathbb{R}}$), e \textbf{todas} emitem recompensa binária independente de escala $R_t \in \{0.0, 1.0\}$. O módulo também disponibiliza a sobrecarga \texttt{QlCosineSchedule} e manipula arquivos via \texttt{std::filesystem::path}.
 
-\subsection{Atualização de Bellman Otimizada e Persistência (\texttt{SaveQTable} / \texttt{LoadQTable})}
+\subsection{Atualização de Bellman Otimizada e Persistência Condicional (\texttt{SaveQTable} / \texttt{LoadQTable})}
 
-Após observar a recompensa $R_t$, \texttt{UpdateQValue} transita para $s_{t+1} = \text{Ai}[s_t][a_t]$ aplicando:
+Após observar a recompensa binária $R_t \in \{0.0, 1.0\}$, \texttt{UpdateQValue} transita para $s_{t+1} = \text{Ai}[s_t][a_t]$ aplicando:
 \begin{equation}
   Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \text{lf} \cdot \Big(R_t + \text{df} \cdot \max_{a'} Q(s_{t+1}, a') - Q(s_t, a_t)\Big).
   \label{eq:bellman}
@@ -551,7 +556,7 @@ A manutenção de $\text{maxQ}(s_t)$ e $\text{maxA}(s_t)$ é feita de forma cond
   \item \texttt{else if (at == S[st].maxA)}, \textbf{somente} quando a ação que detinha o máximo sofre redução de valor é que \texttt{UpdateMaxQ(S, st)} varre \texttt{S[st].Qa} em $O(|\text{Ai}|)$.
 \end{itemize}
 
-Ao encerrar a meta-heurística (inclusive quando interrompida por \texttt{SOLVER\_SHOULD\_STOP}), \texttt{SaveQTable} persiste a política aprendida em \texttt{results/QTable\_<method>.txt}. Em execuções subsequentes (\texttt{max\_runs > 1} ou novas rodadas), \texttt{LoadQTable} lê o arquivo para memória temporária e valida integralmente \texttt{numStates}, \texttt{numPar}, todos os vetores \texttt{par} ($|\Delta| \le 10^{-6}$) e todos os alvos \texttt{Ai} antes de adotar os valores \texttt{Qa}, garantindo imunidade a arquivos incompatíveis caso o usuário altere \texttt{param-online.yaml}.
+A persistência em \texttt{results/QTable\_<method>.txt} é controlada explicitamente pelas flags \texttt{qtable\_load} (padrão \texttt{0}, preservando independência estatística entre execuções) e \texttt{qtable\_save} (padrão \texttt{1}). Quando \texttt{qtable\_load == 1}, \texttt{LoadQTable} valida integralmente \texttt{numStates}, \texttt{numPar}, \texttt{Qa.size()}, todos os vetores \texttt{par} ($|\Delta| \le 10^{-9}$) e todos os alvos \texttt{Ai} antes de sobrescrever \texttt{S}, mantendo a tabela inicial $\mathcal{U}(0.005, 0.01)$ caso haja divergência de configuração.
 
 \begin{exemplobox}{Ciclo Completo do Q-Learning no ILS ($3 \times 3 = 9$ Estados)}
 Em \texttt{config/yaml/param-online.yaml}, o \texttt{ILS} define $P_0 = \beta_{\min} \in \{0.05, 0.10, 0.15\}$ ($n_0=3$) e $P_1 = \beta_{\max} \in \{0.15, 0.20, 0.25\}$ ($n_1=3$), gerando $|\mathcal{S}| = 9$ estados com $\text{stride} = [9/3,\; 9/9] = [3,\; 1]$:
@@ -577,7 +582,7 @@ Todas as meta-heurísticas residem em \texttt{src/mh/} e seguem a assinatura uni
 \subsection{Meta-Heurísticas Baseadas em Trajetória e Vizinhança}
 
 \paragraph{1. Simulated Annealing (\texttt{SA} --- \texttt{src/mh/sa.cpp}):}
-Controla 5 parâmetros ($SA_{\max}, \alpha_{\text{SA}}, \beta_{\min}, \beta_{\max}, T_0$). Em cada temperatura $T$, reinicia \texttt{improv = 0} e executa $SA_{\max}$ passos de Metropolis sobre a solução corrente $\mathbf{s}$ com \texttt{ShakeSolution($\beta_{\min}, \beta_{\max}$)}, aceitando movimentos de melhora ($\Delta < 0$) imediatamente ou movimentos de piora com probabilidade $\exp(-\Delta/T)$. Antes da fase de recompensa do Q-Learning e do resfriamento geométrico $T \leftarrow \alpha_{\text{SA}} T$, avalia o gatilho temporal do \texttt{NelderMeadSearch} diretamente sobre $\mathbf{s}$ (marcando \texttt{improv = 1} caso supere \texttt{sBest}). Quando $T \le 10^{-5}$ (\texttt{0.00001}), realiza \emph{reannealing} reiniciando a temperatura em $0.5\,T_0$. Recompensa online: $R=1$ se melhorou \texttt{sBest} na época, ou penalidade proporcional $(f^* - f_{\text{bestEpoch}})/(|f_{\text{bestEpoch}}| + \epsilon)$ caso contrário.
+Controla 5 parâmetros ($SA_{\max}, \alpha_{\text{SA}}, \beta_{\min}, \beta_{\max}, T_0$) com 1 decisão de Q-Learning \textbf{por ciclo completo de resfriamento} (243 estados online, recompensa binária $R \in \{0, 1\}$). Adota \textbf{temperatura relativa adimensional} com média móvel $\bar{\Delta} \leftarrow 0.99\bar{\Delta} + 0.01|\Delta|$, aceitando $\Delta \le 0$ diretamente e $\Delta > 0$ com probabilidade $\exp(-\Delta / \max(10^{-12}, T \cdot \bar{\Delta}))$. Sempre que um nível de temperatura melhora \texttt{sBest}, aplica \texttt{RVND(sBest)} e retoma a busca em $\mathbf{s} \leftarrow \mathbf{s}_{\text{Best}}$, seguido do gatilho \texttt{NelderMeadSearch($\mathbf{s}$)}. Resfria até $T \le 0.01$, reaquece em $0.5\,T_0$ e, caso o ciclo encerre sem melhoria global, diversifica $\mathbf{s}$ a partir de uma solução elite aleatória do \texttt{SOLVER\_POOL} (fallback: \texttt{ShakeSolution} $30\%$).
 
 \paragraph{2. Iterated Local Search (\texttt{ILS} --- \texttt{src/mh/ils.cpp}):}
 Controla 2 parâmetros ($\beta_{\min}, \beta_{\max}$). Gera uma solução inicial imediatamente refinada por \texttt{RVND} para inicializar tanto o ótimo local corrente aceito (\texttt{sCurrent}) quanto o recorde global (\texttt{sBest}). A cada iteração, perturba \texttt{sCurrent} via \texttt{ShakeSolution($\beta_{\min}, \beta_{\max}$)} e aplica \texttt{RVND} obtendo \texttt{sBestLine}. Emprega o critério de aceitação com reinício (\texttt{IlsAcceptPolicy::kRestart} via \texttt{enum class IlsAcceptPolicy}): atualiza $\mathbf{s}_{\text{Current}} \leftarrow \mathbf{s}_{\text{BestLine}}$ se $f(\mathbf{s}_{\text{BestLine}}) < f(\mathbf{s}_{\text{Current}})$ ou após $\text{ILS\_MAX\_NO\_IMPROV} = 10$ iterações sem avanço local ($\text{Iter} - \text{IterImprov} \ge 10$). Em seguida, verifica o gatilho temporal do \texttt{NelderMeadSearch} diretamente sobre \texttt{sCurrent} (renovando \texttt{IterImprov} caso melhore) e aplica recompensa binária $R \in \{0, 1\}$ no Q-Learning.
@@ -592,25 +597,25 @@ Controla 3 parâmetros ($\beta_{\min}, \beta_{\max}, N_{\max}$) em 27 estados on
 Em cada iteração, perturba sempre $\mathbf{s}^*$ com intensidade exata $\beta_\ell$ (\texttt{ShakeSolution($\mathbf{s}'$, $\beta_\ell, \beta_\ell, n$)}), refina via \texttt{RVND}, adota aceitação estritamente elitista ($f(\mathbf{s}'') < f(\mathbf{s}^*)$) e avalia o gatilho temporal \texttt{NelderMeadSearch($\mathbf{s}^*$)}. Qualquer melhoria global marca \texttt{cycleImprov = 1} e reinicia imediatamente um novo ciclo em $\ell = 0$; caso contrário, incrementa \texttt{numFail}, promovendo $\ell \leftarrow \ell + 1$ quando $\text{numFail} \ge N_{\max}$ e encerrando o ciclo ao ultrapassar $\ell = 4$. O Q-Learning opera sincronizado ao ciclo: seleciona $(\beta_{\min}, \beta_{\max}, N_{\max})$ na abertura de cada ciclo (mantendo o estado sorteado via ação \texttt{Maintain} no primeiro ciclo) e atualiza $Q(s_t, a_t)$ ao término do ciclo com recompensa binária $R = \text{cycleImprov} \in \{0, 1\}$.
 
 \paragraph{4. Variable Neighborhood Search (\texttt{VNS} --- \texttt{src/mh/vns.cpp}):}
-Controla 2 parâmetros ($k_{\max}, \beta_{\min}$). Na inicialização, amostra \textbf{10 soluções aleatórias} e adota a melhor como $\mathbf{s}_{\text{Best}}$ e $\mathbf{s}$. Em cada ciclo externo, explora níveis crescentes de perturbação $k \in \{1, \dots, k_{\max}\}$ sorteando $\beta \sim \mathcal{U}(k\beta_{\min},\, (k+1)\beta_{\min})$, aplicando \texttt{ShakeSolution($\beta, \beta$)} seguido de \texttt{RVND}. Se melhorar a solução corrente ($k \leftarrow 1$ ao superar \texttt{sBest}), reposiciona o centro de busca; caso contrário avança $k \leftarrow k + 1$. O gatilho determinístico de \texttt{NelderMeadSearch($\mathbf{s}$)} é avaliado \textbf{dentro} de cada passo do laço $k \le k_{\max}$ com flag por passo \texttt{iterImprov}, acumulando \texttt{cycleImprov} para a recompensa do Q-Learning ao fim do ciclo.
+Controla 2 parâmetros ($k_{\max}, \beta_{\min}$). Na inicialização, amostra \textbf{10 soluções aleatórias}, adota a melhor como $\mathbf{s}_{\text{Best}}$ e $\mathbf{s}$ e a envia ao \texttt{SOLVER\_POOL}. Em cada ciclo externo, explora $k \in \{1, \dots, k_{\max}\}$ sorteando $\beta \sim \mathcal{U}(\min(1, k\beta_{\min}),\, \min(1, (k+1)\beta_{\min}))$, aplicando \texttt{ShakeSolution($\beta, \beta$)} e \texttt{RVND}. Qualquer melhoria estrita sobre $\mathbf{s}$ reinicia $k \leftarrow 1$; soluções de igual custo ($|\Delta| < 10^{-12}$) permitem caminhada em platô avançando $k \leftarrow k + 1$. O gatilho \texttt{NelderMeadSearch($\mathbf{s}$)} também reinicia $k \leftarrow 1$ ao melhorar $\mathbf{s}$, com recompensa binária $R \in \{0, 1\}$ ao final do ciclo.
 
 \paragraph{5. Continuous Greedy Randomized Adaptive Search Procedure (\texttt{GRASP} --- \texttt{src/mh/grasp.cpp}):}
-Controla 3 parâmetros ($\alpha_{\text{GRASP}}, h_s, h_e$) com 12 estados online (no modo offline sorteia $\alpha_{\text{GRASP}} \sim \mathcal{U}(0.1, 0.9)$ a cada passo). A fase construtiva (\texttt{ConstrutiveGreedyRandomized}) reconstrói iterativamente um subconjunto embaralhado \texttt{UnFixed} de $\lceil n \cdot \mathcal{U}(0.3, 0.7) \rceil$ chaves:
+Controla 3 parâmetros ($\alpha_{\text{GRASP}}, h_s, h_e$) com 12 estados online (no modo offline sorteia $\alpha_{\text{GRASP}} \sim \mathcal{U}(0.1, 0.9)$ a cada construção). A fase construtiva (\texttt{ConstrutiveGreedyRandomized}) reconstrói um subconjunto embaralhado \texttt{UnFixed} de $\lceil n \cdot \mathcal{U}(0.3, 0.7) \rceil$ chaves:
 \begin{itemize}[leftmargin=*]
-  \item \textbf{\texttt{LineSearch} em Grade Bidirecional}: Para cada uma das $k_{\max} = \max(2, \lfloor 0.1\,|\text{UnFixed}| \rfloor)$ coordenadas amostradas, gera todos os pontos $s_i \pm \tau h \in [0, 1)$ ($\tau = 1, \dots, \lceil 1/h \rceil$), embaralha a malha via \texttt{SOLVER\_RNG} e avalia $q = \min(|\text{malha}|, \lceil \log_2(\lfloor 1/h \rfloor) \rceil + 1)$ candidatos para obter o melhor valor $z_i$ e custo $g_i$;
-  \item \textbf{Lista Restrita de Candidatos (RCL)}: Calcula o limiar via \texttt{std::lerp} formando $\text{RCL} = \{i : g_i \le g_{\min} + \alpha_{\text{GRASP}}(g_{\max} - g_{\min})\}$, sorteia uniformemente $i^* \in \text{RCL}$, fixa $s_{i^*} \leftarrow z_{i^*}$ e remove $i^*$ de \texttt{UnFixed}.
+  \item \textbf{\texttt{LineSearch} em Grade Bidirecional}: Para cada uma das $k_{\max} = \max(2, \lfloor 0.1\,|\text{UnFixed}| \rfloor)$ coordenadas amostradas, gera $s_i \pm \tau h \in [0, 1)$ e avalia $q = \min(|\text{malha}|, \lceil \log_2(1/h) \rceil + 1)$ candidatos embaralhados via \texttt{SOLVER\_RNG};
+  \item \textbf{Lista Restrita de Candidatos (RCL)}: Calcula o limiar via \texttt{std::lerp} formando $\text{RCL} = \{i : g_i \le g_{\min} + \alpha_{\text{GRASP}}(g_{\max} - g_{\min})\}$, fixa uma coordenada sorteada e a remove de \texttt{UnFixed}.
 \end{itemize}
-Em \texttt{GraspInnerStep}, a solução construída passa por \texttt{RVND}; se não superar \texttt{sBest}, refina a escala $h \leftarrow h/2$. A solução de trabalho $\mathbf{s}$ aceita melhorias ou movimentos Metropolis com temperatura linear $T = 100(1 - t/(T_{\max}\cdot\text{restart}))$, e o gatilho \texttt{NelderMeadSearch($\mathbf{s}$)} é verificado a cada passo interno $h \ge h_e$, seguido de recompensa binária $R \in \{0, 1\}$ ao final do ciclo de escalas.
+Em \texttt{GraspInnerStep}, a solução construída passa por \texttt{RVND}; se não superar \texttt{sBest}, refina $h \leftarrow h/2$. A solução de trabalho $\mathbf{s}$ adota critério de Metropolis relativo ($\bar{\Delta} \leftarrow 0.9\bar{\Delta} + 0.1\Delta$, $T = 1 - t/T_c$), verifica \texttt{NelderMeadSearch($\mathbf{s}$)} a cada passo (enviando ao pool apenas em melhorias) e atualiza o Q-Learning com recompensa binária $R \in \{0, 1\}$.
 
-\paragraph{6. Large Neighborhood Search (\texttt{LNS} --- \texttt{src/mh/lns.cpp}):}
-Controla 4 parâmetros ($\beta_{\min}, \beta_{\max}, T_0, \alpha_{\text{LNS}}$). A fase \emph{Destroy} seleciona $I \in [\lfloor \beta_{\min} n \rfloor, \lfloor \beta_{\max} n \rfloor]$ chaves aleatórias; a fase \emph{Repair} reconstrói cada chave selecionada avaliando amostras nos subintervalos da sequência de Farey $\mathcal{F}_7$ e mantendo a melhor atribuição. A solução reparada passa por aceitação tipo Simulated Annealing (com \emph{reannealing} $0.3\,T_0$) e pelo gatilho temporal \texttt{NelderMeadSearch} sobre $\mathbf{s}$.
+\paragraph{6. Adaptive Large Neighborhood Search (\texttt{ALNS} --- \texttt{src/mh/alns.cpp}):}
+Substitui o legado \texttt{LNS} na RKO v3, controlando 4 parâmetros ($\beta_{\min}, \beta_{\max}, T_0, \alpha$; 54 estados online) por ciclo de resfriamento. A cada passo destrói $K \in [\lceil \beta_{\min} n \rceil, \lceil \beta_{\max} n \rceil]$ chaves via \textbf{4 operadores \emph{Destroy}} (\texttt{Random}, \texttt{Related}, \texttt{Segment}, \texttt{Pool}) e reconstrói via \textbf{3 operadores \emph{Repair}} (\texttt{Greedy} amostrando 6 intervalos de $\mathcal{F}_7$ preservando \texttt{TSol::objs}, \texttt{Random}, \texttt{Pool}), selecionados por roleta adaptativa atualizada a cada \textbf{50 passos} ($\eta = 0.1$, piso $0.05$, pontuações \texttt{33 / 9 / 13 / 0}). Aplica \texttt{RVND} seletivo quando $f(\chi') < f(\chi)$ ou $f(\chi') - f(\chi^{\text{best}}) \le \bar{\Delta}$, aceita via temperatura relativa ($T_0$ no 1º ciclo, \emph{reannealing} $0.3\,T_0$, parada $T \le 0.01$), diversifica pelo \texttt{SOLVER\_POOL} se o ciclo não melhorar $\chi^{\text{best}}$ e usa recompensa binária $R \in \{0, 1\}$.
 
 \paragraph{7. Tabu Search (\texttt{TS} --- \texttt{src/mh/ts.cpp}):}
-Controla 5 parâmetros ($\text{maxNoImp}, \text{tabuTenure}, \text{neighSize}, \beta_{\min}, \beta_{\max}$). Em cada iteração:
+Controla 5 parâmetros ($\text{maxNoImp}, \text{tenure}, \nu, \beta_{\min}, \beta_{\max}$). Em cada iteração:
 \begin{itemize}[leftmargin=*]
-  \item Avalia $\lfloor n^2 \cdot \text{neighSize} \rfloor$ movimentos candidatos de troca $(i, j)$ entre chaves distintas;
-  \item Um par $(i,j)$ é marcado como \textbf{tabu} se $(i,j)$ ou $(j,i)$ constar na \texttt{tabuList} com $\text{iter} < \text{expiration}$, exceto quando satisfaz o \textbf{critério de aspiração} ($f(\mathbf{s}_{\text{viz}}) < f(\mathbf{s}_{\text{Best}})$);
-  \item Aplica o melhor movimento admissível, registra $\{i^*, j^*, \text{iter} + \text{tabuTenure}\}$ limpando mandatos expirados via \texttt{std::erase\_if} (com consulta tabu via \texttt{std::ranges::any\_of}), executa diversificação via \texttt{ShakeSolution} quando $\text{noImp} \ge \text{maxNoImp}$, refina com \texttt{RVND} e avalia o gatilho \texttt{NelderMeadSearch}. Recompensa online: $R = 1.0$ (melhoria) ou $R = -0.01$.
+  \item Pré-calcula a permutação ordenada $\pi$ e avalia $\lceil \nu n \rceil$ vizinhos gerados por roleta adaptativa sobre \textbf{5 movimentos}: \texttt{Swap}, \texttt{Insert} (ponto médio em $\pi$), \texttt{Block} (reversão $\le 0.2n$ em $\pi$), \texttt{Reassign} ($50\%$ uniforme / $50\%$ passo $[-0.1, 0.1]$ com \texttt{ReflectKey}) e \texttt{Mirror}, com pesos atualizados a cada \textbf{20 iterações} (scores \texttt{33 / 9 / 1}, $\eta = 0.1$, piso $0.05$);
+  \item Mantém memória tabu por chave \texttt{tabu[i]} com mandato $\min(\text{tenure}, \lfloor 0.25n \rfloor)$, critério de aspiração global e \emph{aspiration by default} (aplica o melhor vizinho tabu caso todos sejam tabu);
+  \item Aplica \texttt{RVND} sobre uma \textbf{cópia} ao superar \texttt{sBest} (preservando a trajetória tabu $\mathbf{s}$), limpa \texttt{tabu} após \texttt{ShakeSolution} (quando $\text{noImp} \ge \text{maxNoImp}$), avalia \texttt{NelderMeadSearch($\mathbf{s}$)} e usa recompensa binária $R \in \{0, 1\}$.
 \end{itemize}
 
 \begin{exemplobox}{Escalonamento de 5 Níveis no EILS e Busca em Linha + RCL no GRASP Contínuo}
@@ -631,48 +636,48 @@ O ciclo inicia em $\ell = 0$ (\texttt{numFail = 0}). Se 3 tentativas consecutiva
 \subsection{Meta-Heurísticas Populacionais, Evolutivas e de Enxame}
 
 \paragraph{8. Biased Random-Key Genetic Algorithm (\texttt{BRKGA} --- \texttt{src/mh/brkga.cpp})~\cite{goncalves2011brkga}:}
-Controla 4 parâmetros ($p, p_e, p_m, \rho_e$) com redimensionamento dinâmico da população (\texttt{UpdatePopSize}). A cada geração copia os $\lfloor p \cdot p_e \rfloor$ indivíduos de elite, gera $\lfloor p(1 - p_e - p_m) \rfloor$ descendentes por \emph{Parametric Uniform Crossover} (\texttt{PUX}) e injeta $\lfloor p \cdot p_m \rfloor$ mutantes aleatórios. No \texttt{PUX}, \texttt{nonEliteParent} é sorteado de forma híbrida (50\% na faixa não-elite $[\text{eliteSize}, p-1]$ e 50\% na população inteira $[0, p-1]$), trocando os pais (\texttt{std::swap}) caso \texttt{Pop[eliteParent].ofv > Pop[nonEliteParent].ofv} para garantir que o viés $\rho_e > 0.5$ favoreça sempre o genitor mais apto. Ordena a população e aplica o gatilho \texttt{NelderMeadSearch} sobre \texttt{Pop[0]}. Recompensa: $R = 1 + 1/p$ em caso de melhoria global.
+Controla 4 parâmetros ($p, p_e, p_m, \rho_e$) com particionamento via \texttt{std::lround} e \texttt{UpdatePopSize}. Em \texttt{PUX}, opera sobre \texttt{const Pop} garantindo pais distintos ($b \ne a$) sem permutar a população \emph{in-place}. Aplica \texttt{RVND} ao \textbf{melhor descendente} gerado a cada geração antes de ordenar \texttt{Pop}, aciona \texttt{NelderMeadSearch} sobre \texttt{Pop[0]} e utiliza recompensa binária $R \in \{0, 1\}$.
 
 \paragraph{9. BRKGA with Community Search (\texttt{BRKGA-CS} --- \texttt{src/mh/brkga\_cs.cpp}):}
-Controla 4 parâmetros ($p, p_e, p_m, \rho_e$). Estende o BRKGA construindo um grafo de correlação de Pearson ($\sigma > 0.6$) entre os cromossomos da elite (sempre que há melhoria ou após $>10$ gerações estagnadas) e identificando comunidades via propagação de rótulos (\texttt{LP}): indivíduos não-promissores da elite sofrem mutação caótica \texttt{ChaoticInd} (reamostrando cada chave quando $\mathcal{U}(0,1) > \rho_e$, preservando \texttt{double rhoe} fracionário), enquanto o representante da principal comunidade promissora (\texttt{i < 1}) recebe intensificação via \texttt{RVND}, além do gatilho temporal \texttt{NelderMeadSearch} sobre \texttt{Pop[0]}.
+Controla 4 parâmetros ($p, p_e, p_m, \rho_e$). Constrói um grafo de correlação de Pearson ($\sigma > 0.6$) na elite (\texttt{std::lround}) e executa \texttt{LP} determinística via \texttt{SOLVER\_RNG} com teto de \textbf{100 passes}. Seleciona o \textbf{melhor indivíduo (primeiro)} de cada comunidade (\texttt{PromisingLP}), aplica \texttt{ChaoticInd} aos não-representantes e \texttt{RVND} em até \textbf{5 representantes} (\texttt{i < 5}), executando \texttt{UpdateQValue} com recompensa binária $R \in \{0, 1\}$ \textbf{após} a busca nas comunidades.
 
 \paragraph{10. Genetic Algorithm (\texttt{GA} --- \texttt{src/mh/ga.cpp}):}
-Controla 3 parâmetros ($\text{sizePop}, p_{\text{cros}}, p_{\text{mut}}$). Utiliza seleção por torneio binário, cruzamento uniforme com probabilidade $p_{\text{cros}}$, mutação uniforme gene a gene com probabilidade $p_{\text{mut}}$ e gatilho \texttt{NelderMeadSearch} sobre \texttt{bestInd}. Sempre que o \texttt{NelderMeadSearch} melhora \texttt{bestInd}, o indivíduo refinado é injetado em uma posição aleatória de \texttt{Pop} (\texttt{Pop[pos1] = bestInd}), propagando seus alelos nas próximas gerações.
+Controla 3 parâmetros ($\text{sizePop}, p_{\text{cros}}, p_{\text{mut}}$). Usa seleção por torneio, cruzamento uniforme ($p_{\text{cros}}$) com mutação gene a gene ($p_{\text{mut}}$) \textbf{independente} do cruzamento (decodificando apenas filhos alterados), \texttt{RVND} no melhor filho da geração, \textbf{elitismo} substituindo o pior de \texttt{PopNew}, substituição do pior indivíduo de \texttt{PopNew} em melhorias do \texttt{NelderMeadSearch}, poda ordenada em \texttt{UpdatePopulation} e recompensa binária $R \in \{0, 1\}$.
 
 \paragraph{11. Particle Swarm Optimization (\texttt{PSO} --- \texttt{src/mh/pso.cpp}):}
-Controla 4 parâmetros ($P_{\text{size}}, c_1, c_2, w$). Mantém posição $\mathbf{X}_i \in [0,1)^n$, velocidade $\mathbf{V}_i$, melhor pessoal $\mathbf{P}_{\text{best},i}$ e melhor global $\mathbf{G}_{\text{best}}$, atualizando $v_{i,j} \leftarrow w v_{i,j} + c_1 r_1 (p_{i,j} - x_{i,j}) + c_2 r_2 (g_j - x_{i,j})$ com confinamento em $[0,1)$ e gatilho \texttt{NelderMeadSearch} sobre $\mathbf{G}_{\text{best}}$. Quando o \texttt{NelderMeadSearch} aprimora $\mathbf{G}_{\text{best}}$, a solução refinada também substitui um slot aleatório de \texttt{Pbest} (\texttt{Pbest[chosen] = Gbest}).
+Controla 4 parâmetros ($P_{\text{size}}, c_1, c_2, w$). Inicializa velocidades em $\mathcal{U}(-0.1, 0.1)$, utiliza \textbf{topologia em anel} ($G^i = \arg\min\{P^{i-1}, P^i, P^{i+1}\}$), reflete chaves fora de $[0,1)$ via \texttt{ReflectKey} invertendo a velocidade ($v_j \leftarrow -v_j$), aplica \texttt{RVND} na melhor partícula da geração, injeta melhorias do \texttt{NelderMeadSearch} no \textbf{pior} \texttt{Pbest}, reinicia \textbf{20\%} das partículas após \textbf{20} gerações estagnadas (50\% Pool / 50\% aleatório, preservando \texttt{Pbest}) e usa recompensa binária $R \in \{0, 1\}$.
 
 \paragraph{12. Differential Evolution (\texttt{DE} --- \texttt{src/mh/de.cpp})~\cite{storn1997de}:}
-Controla 3 parâmetros ($\text{sizePop}, Cr, F$) com redimensionamento dinâmico (\texttt{UpdatePopulationDE}). Para cada indivíduo $i$, sorteia três índices mutuamente distintos $r_1, r_2, r_3 \ne i$ e $j_{\text{rand}} \in \{0, \dots, n-1\}$. No cruzamento binomial ($u \le Cr \lor j = j_{\text{rand}}$), alterna com probabilidade $0.5$ entre \texttt{DE/rand/1} e \texttt{DE/current-to-best/1}:
+Controla 3 parâmetros ($\text{sizePop}, Cr, F$) com poda ordenada em \texttt{UpdatePopulationDE}. Escolhe a estratégia (\texttt{DE/rand/1} ou \texttt{DE/current-to-best/1}, 50/50) \textbf{uma vez por indivíduo} e aplica reparo por reflexão \texttt{ReflectKey($v_j$)}:
 \begin{equation}
   v_j =
   \begin{cases}
-    x_{r_1,j} + F\,(x_{r_2,j} - x_{r_3,j}), & \text{com prob. } 0.5, \\[4pt]
-    x_{i,j} + F\,(x_{\text{best},j} - x_{r_1,j}) + F\,(x_{r_2,j} - x_{r_3,j}), & \text{com prob. } 0.5,
+    x_{r_1,j} + F\,(x_{r_2,j} - x_{r_3,j}), & \text{se \texttt{DE/rand/1}}, \\[4pt]
+    x_{i,j} + F\,(x_{\text{best},j} - x_{r_1,j}) + F\,(x_{r_2,j} - x_{r_3,j}), & \text{se \texttt{DE/current-to-best/1}},
   \end{cases}
   \qquad
-  \text{trial}_j = \text{clamp}\big(v_j - \lfloor v_j \rfloor,\; 0,\; 0.9999999\big).
+  \text{trial}_j = \text{ReflectKey}(v_j).
   \label{eq:de_mut}
 \end{equation}
-Com probabilidade $5\%$, refina \texttt{trial} via \texttt{RVND}; aceita \texttt{trial} se $f(\text{trial}) \le f(\mathbf{x}_i)$ ou segundo critério Metropolis com temperatura linear decrescente $1000(1 - t/(T_{\max}\cdot\text{restart}))$, seguido do gatilho \texttt{NelderMeadSearch} sobre \texttt{bestInd}.
+Aceita \texttt{trial} se $f(\text{trial}) \le f(\mathbf{x}_i)$ ou segundo Metropolis com temperatura relativa ao desvio-padrão da população $T = \sigma_f(P)(1 - t/T_c)$, aplica \texttt{RVND} \textbf{uma única vez por geração} sobre o melhor \emph{trial vector}, substitui o pior de \texttt{PopNew} em melhorias do \texttt{NelderMeadSearch} e utiliza recompensa binária $R \in \{0, 1\}$.
 
 \paragraph{13. Ant Colony Optimization Contínuo (\texttt{ACO} / $\text{ACO}_{\mathbb{R}}$ --- \texttt{src/mh/aco.cpp})~\cite{socha2008acor}:}
-Controla 4 parâmetros ($k = \text{archive\_size},\; m = \text{num\_ants},\; q,\; \xi$) com piso $\varepsilon_{\min} = 0.05$ e recompensa binária $R \in \{0,1\}$. Mantém um arquivo ordenado de soluções $T = (\mathbf{s}_1, \dots, \mathbf{s}_k)$ como memória contínua de feromônio. Cada solução de rank $l \in \{1,\dots,k\}$ recebe peso Gaussiano:
+Controla 4 parâmetros ($k = \text{archive\_size},\; m = \text{num\_ants},\; q,\; \xi$) com piso uniforme $\varepsilon_{\min} = 0.1$ e recompensa binária $R \in \{0,1\}$. Pré-calcula as probabilidades Gaussianas $p_l$ uma vez por geração:
 \begin{equation}
   \omega_l = \frac{1}{q k \sqrt{2\pi}} \exp\!\left(-\frac{(l-1)^2}{2 q^2 k^2}\right),
   \qquad
   p_l = \frac{\omega_l}{\sum_{r=1}^{k} \omega_r}.
 \end{equation}
-Cada uma das $m$ formigas sorteia um guia $\mathbf{s}_l$ conforme $p_l$ e amostra cada coordenada $d \in \{0,\dots,n-1\}$ de $\mathcal{N}(\mu_d, \sigma_d^2)$ (com \emph{rejection sampling} em $[0,1)$ via \texttt{SOLVER\_RNG}), onde $\mu_d = s_{l,d}$ e:
+Amostra cada coordenada $d$ de $\mathcal{N}(s_{l,d}, \sigma_d^2)$ com piso $\sigma_d \ge 10^{-3}$:
 \begin{equation}
-  \sigma_d = \xi \sum_{\substack{e=1 \\ e \ne l}}^{k} \frac{|s_{e,d} - s_{l,d}|}{k - 1}.
+  \sigma_d = \max\!\left(10^{-3},\; \xi \sum_{\substack{e=1 \\ e \ne l}}^{k} \frac{|s_{e,d} - s_{l,d}|}{k - 1}\right).
 \end{equation}
-As $m$ novas soluções são fundidas a $T$, retendo-se as $k$ melhores, e o gatilho \texttt{NelderMeadSearch} atua sobre $T[0]$.
+Aplica \texttt{RVND} na \textbf{melhor formiga} da geração antes de fundir as $m$ soluções em $T$, retendo as $k$ melhores, e aciona \texttt{NelderMeadSearch} sobre $T[0]$.
 
 \subsection{Hibridização de Trajetórias no Pool e Baseline}
 
 \paragraph{14. Implicit Path-Relinking (\texttt{IPR} --- \texttt{src/mh/ipr.cpp})~\cite{glover1989tabu}:}
-Opera diretamente sobre pares distintos $(\mathbf{x}^s, \mathbf{x}^g)$ sorteados do \texttt{SOLVER\_POOL} (aguardando cooperativamente caso $|\text{Pool}| < 2$). Dado $\alpha \in \{0.05, 0.10, 0.20\}$, particiona $[0, n)$ em $m = \lceil n/b \rceil = (n + b - 1)/b$ \textbf{blocos contíguos} de tamanho $b = \max(1, \lfloor \alpha n \rfloor)$, onde o bloco $\ell$ cobre $[\ell b,\, \min((\ell+1)b, n))$, identificando o conjunto $\Delta(\mathbf{x}^s, \mathbf{x}^g)$ dos $d$ blocos distintos. O Q-Learning controla online 18 estados ($3\text{ valores de }\alpha \times 6\text{ estratégias}$) com recompensa binária $R = \mathbb{I}[f(\mathbf{x}^*_{\text{path}}) < \min(f(\mathbf{x}^s), f(\mathbf{x}^g))]$:
+Opera diretamente sobre pares distintos $(\mathbf{x}^s, \mathbf{x}^g)$ sorteados do \texttt{SOLVER\_POOL}, com parâmetros configurados nos YAMLs (e fallback seguro). Dado $\alpha_b$, particiona $[0, n)$ em $m = \lceil n/b \rceil$ \textbf{blocos contíguos} de tamanho $b = \text{clamp}(\lceil \alpha_b n \rceil, 1, n)$ e envia $\mathbf{x}^*_{\text{path}}$ ao \texttt{SOLVER\_POOL} \textbf{somente se} $f(\mathbf{x}^*_{\text{path}}) < \min(f(\mathbf{x}^s), f(\mathbf{x}^g))$ (com salvaguarda Pareto para políticas multiobjetivo \texttt{1} e \texttt{2}). O Q-Learning controla online 18 estados ($3\text{ valores de }\alpha_b \times 6\text{ estratégias}$) com recompensa binária $R \in \{0, 1\}$:
 \begin{enumerate}[leftmargin=*, nosep]
   \item \texttt{0 (PRType::kOneWay)}: Caminho interno guloso $\mathbf{x}^s \to \mathbf{x}^g$ em $d-1$ passos.
   \item \texttt{1 (PRType::kBackForth)}: Avalia os dois caminhos internos $\mathbf{x}^s \to \mathbf{x}^g$ e $\mathbf{x}^g \to \mathbf{x}^s$, retendo o melhor visitado.
@@ -685,23 +690,19 @@ Opera diretamente sobre pares distintos $(\mathbf{x}^s, \mathbf{x}^g)$ sorteados
 \paragraph{15. MultiStart (\texttt{MultiStart} --- \texttt{src/mh/multistart.cpp}):}
 Amostrador contínuo puro sem parâmetros que gera e decodifica soluções independentes em $[0,1)^n$, alimentando o pool como linha de base e fonte permanente de diversidade global.
 
-\begin{exemplobox}{Blocos Contíguos no IPR ($n=18, \alpha=0.20$) e Reparo \emph{Wrap-Around} no DE}
-\textbf{Parte A (\texttt{IPR}):} Em uma instância com $n=18$ chaves e $\alpha = 0.20$:
+\begin{exemplobox}{Blocos Contíguos no IPR ($n=18, \alpha_b=0.20$) e Reflexão \texttt{ReflectKey} no DE}
+\textbf{Parte A (\texttt{IPR}):} Em uma instância com $n=18$ chaves e $\alpha_b = 0.20$:
 \[
-  b = \max(1, \lfloor 0.20 \times 18 \rfloor) = 3, \qquad m = \frac{18 + 3 - 1}{3} = 6 \text{ blocos contíguos}: \; [0..2], [3..5], [6..8], [9..11], [12..14], [15..17].
+  b = \lceil 0.20 \times 18 \rceil = 4, \qquad m = \left\lceil \frac{18}{4} \right\rceil = 5 \text{ blocos contíguos}: \; [0..3], [4..7], [8..11], [12..15], [16..17].
 \]
-(Se $n=20$ e $b=3$, teríamos $m = \lceil 20/3 \rceil = 7$, com o último bloco cobrindo $[18..19]$ sem perder nenhuma chave!). Suponha que $\mathbf{x}^s$ e $\mathbf{x}^g$ difiram em $d=4$ blocos $\Delta = \{0, 2, 3, 5\}$:
-\begin{itemize}[leftmargin=*, nosep]
-  \item Em \texttt{PR\_ONE\_WAY}, testam-se os 4 blocos em $\mathbf{x}^s$ (4 decodificações), fixa-se o melhor (digamos bloco 2), depois 3 blocos (3 decodificações) e 2 blocos ($d-1=3$ passos internos, 9 decodificações no total).
-  \item Em \texttt{PR\_TRUNCATED}, executa-se apenas $\max(1, \lceil 0.5 \times 4 \rceil) = 2$ passos (7 decodificações).
-  \item Em \texttt{PR\_EXTERNAL}, substitui-se cada bloco escolhido por $1 - \mathbf{x}^g_{\text{bloco}}$ durante todos os $d=4$ passos, extrapolando para fora do segmento entre $\mathbf{x}^s$ e $\mathbf{x}^g$.
-\end{itemize}
+Suponha que $\mathbf{x}^s$ e $\mathbf{x}^g$ difiram em $d=4$ blocos: em \texttt{PRType::kOneWay}, testam-se os blocos restantes até $d-1=3$ passos internos; em \texttt{PRType::kTruncated}, $\max(1, \lceil 0.5 \times 4 \rceil) = 2$ passos; e em \texttt{PRType::kExternal}, substitui-se cada bloco por $1 - \mathbf{x}^g_{\text{bloco}}$ durante todos os $d=4$ passos. A melhor solução $\mathbf{x}^*_{\text{path}}$ só entra no pool se $f(\mathbf{x}^*_{\text{path}}) < \min(f(\mathbf{x}^s), f(\mathbf{x}^g))$.
 \smallskip
+
 \textbf{Parte B (\texttt{DE}):} Suponha na coordenada $j$ que $x_{r_1,j}=0.85$, $x_{r_2,j}=0.70$, $x_{r_3,j}=0.20$ e $F=0.60$. Pela mutação \texttt{DE/rand/1}:
 \[
   v_j = 0.85 + 0.60(0.70 - 0.20) = 1.15 \notin [0,1).
 \]
-Em vez de truncar artificialmente para $0.9999999$ (o que acumularia massa de probabilidade nas bordas $0$ e $1$), o reparo toroidal (\emph{wrap-around}) da Eq.~\eqref{eq:de_mut} calcula $v_j - \lfloor v_j \rfloor = 1.15 - 1 = \mathbf{0.15} \in [0,1)$ (e se $v_j = -0.22$, então $-0.22 - (-1) = \mathbf{0.78}$), preservando uniformidade no hipercubo!
+O operador \texttt{ReflectKey} da Eq.~\eqref{eq:de_mut} reflete $1.15$ sobre a fronteira $1.0$ produzindo $2.0 - 1.15 = \mathbf{0.85} \in [0,1)$ (e se $v_j = -0.22$, reflete sobre $0.0$ produzindo $\mathbf{0.22}$), mantendo a continuidade local no hipercubo sem acumular massa nas bordas!
 \end{exemplobox}
 
 \subsection{Tabela Consolidada de Hiperparâmetros Offline e Online}
@@ -724,18 +725,18 @@ A Tabela~\ref{tab:parametros} resume todos os espaços de estados configurados e
 \endfoot
 \texttt{BRKGA} & $p, p_e, p_m, \rho_e$ & $987,\; 0.20,\; 0.15,\; 0.65$ & $\{300,400,500\}\times\{0.10,0.15,0.20\}^2\times\{0.60,0.65,0.70\}$ & $81$ \\
 \texttt{BRKGA-CS} & $p, p_e, p_m, \rho_e$ & $610,\; 0.20,\; 0.001,\; 0.65$ & $\{377,610,987\}\times\{0.15,0.20,0.25\}\times\{0.01,0.02,0.03\}\times\{0.60,0.65,0.70\}$ & $81$ \\
-\texttt{SA} & $SA_{\max}, \alpha, \beta_{\min}, \beta_{\max}, T_0$ & $1000, 0.99, 0.01, 0.05, 10^6$ & $\{300,500,1000\}\times\{0.95,0.98,0.99\}\times\{0.03,0.04,0.05\}\times\{0.08,0.09,0.10\}\times\{10^6\}$ & $81$ \\
-\texttt{GRASP} & $\alpha_G, h_s, h_e$ & $0.10,\; 0.125,\; 0.00098$ & $\{0.10,0.15,0.20\}\times\{0.0625,0.125\}\times\{0.00049,0.00098\}$ & $12$ \\
+\texttt{SA} & $SA_{\max}, \alpha, \beta_{\min}, \beta_{\max}, T_0$ & $100, 0.97, 0.01, 0.05, 1.0$ & $\{100,200,300\}\times\{0.95,0.97,0.99\}\times\{0.01,0.02,0.03\}\times\{0.04,0.05,0.06\}\times\{0.25,0.5,1.0\}$ & $243$ \\
+\texttt{GRASP} & $\alpha_G, h_s, h_e$ & $0.10^*,\; 0.125,\; 0.00098$ & $\{0.10,0.15,0.20\}\times\{0.0625,0.125\}\times\{0.00049,0.00098\}$ & $12$ \\
 \texttt{ILS} & $\beta_{\min}, \beta_{\max}$ & $0.10,\; 0.20$ & $\{0.05,0.10,0.15\}\times\{0.15,0.20,0.25\}$ & $9$ \\
 \texttt{EILS} & $\beta_{\min}, \beta_{\max}, N_{\max}$ & $0.10,\; 0.20,\; 3$ & $\{0.05,0.07,0.10\}\times\{0.15,0.20,0.25\}\times\{3,5,10\}$ & $27$ \\
 \texttt{VNS} & $k_{\max}, \beta_{\min}$ & $5,\; 0.05$ & $\{5,8,10\}\times\{0.02,0.04,0.05\}$ & $9$ \\
-\texttt{PSO} & $P_{\text{size}}, c_1, c_2, w$ & $200,\; 2.05,\; 2.05,\; 0.73$ & $\{100,200,300\}\times\{1.5,2.0,2.5\}^2\times\{0.5,0.7,0.9\}$ & $81$ \\
+\texttt{PSO} & $P_{\text{size}}, c_1, c_2, w$ & $200,\; 2.05,\; 2.05,\; 0.73$ & $\{100,200,300\}\times\{1.95,2.00,2.05\}^2\times\{0.73,0.74,0.75\}$ & $81$ \\
 \texttt{GA} & $\text{Pop}, p_c, p_m$ & $400,\; 0.98,\; 0.005$ & $\{200,400,600\}\times\{0.90,0.95,0.98\}\times\{0.02,0.03,0.05\}$ & $27$ \\
-\texttt{LNS} & $\beta_{\min}, \beta_{\max}, T_0, \alpha$ & $0.10,\; 0.30,\; 10^4,\; 0.95$ & $\{0.05,0.10,0.15\}\times\{0.15,0.20,0.25,0.30\}\times\{100,10^4\}\times\{0.95,0.96\}$ & $48$ \\
+\texttt{ALNS} & $\beta_{\min}, \beta_{\max}, T_0, \alpha$ & $0.10,\; 0.30,\; 0.5,\; 0.95$ & $\{0.05,0.10,0.15\}\times\{0.15,0.20,0.25\}\times\{0.25,0.5,1.0\}\times\{0.95,0.96\}$ & $54$ \\
 \texttt{DE} & $\text{Pop}, Cr, F$ & $200,\; 0.50,\; 0.50$ & $\{100,200,300\}\times\{0.40,0.50,0.60\}\times\{0.50,0.55,0.60\}$ & $27$ \\
-\texttt{TS} & $\text{maxNoImp}, \text{ten}, \text{ng}, \beta_{\min}, \beta_{\max}$ & $10, 1000, 0.50, 0.05, 0.25$ & $\{500,1000\}\times\{200,300\}\times\{0.70,0.80,0.90\}\times\{0.05\}\times\{0.25\}$ & $12$ \\
+\texttt{TS} & $\text{maxNoImp}, \text{ten}, \nu, \beta_{\min}, \beta_{\max}$ & $1000, 20, 0.50, 0.05, 0.25$ & $\{500,1000\}\times\{10,20\}\times\{0.70,0.80,0.90\}\times\{0.05\}\times\{0.25\}$ & $12$ \\
 \texttt{ACO} & $k, m, q, \xi$ & $50,\; 2,\; 0.01,\; 0.85$ & $\{50,75\}\times\{2,3\}\times\{0.01,0.1,0.3\}\times\{0.80,0.85\}$ & $24$ \\
-\texttt{IPR} & $\alpha_{\text{block}}, \text{typePR}$ & $0.10,\; 0\text{ (\texttt{ONE\_WAY})}$ & $\{0.05,0.10,0.20\}\times\{0,1,2,3,4,5\}$ (embutido) & $18$ \\
+\texttt{IPR} & $\alpha_{\text{block}}, \text{typePR}$ & $0.10,\; 0\text{ (\texttt{kOneWay})}$ & $\{0.05,0.10,0.20\}\times\{0,1,2,3,4,5\}$ & $18$ \\
 \texttt{MultiStart} & --- & Sem parâmetros & Sem parâmetros & --- \\
 \end{longtable}
 \end{small}
@@ -827,12 +828,13 @@ make build
 # 2. Compila isoladamente o plugin dinamico -> build/plugins/bi_knapsack.so
 make plugin PROB=bi_knapsack
 
-# 3. Executa por 30 segundos usando a configuracao YAML
+# 3. Executa por 30 segundos usando a configuracao YAML e semente fixa opcional
 ./build/bin/rkosolver \
   --instance instances/knapsack/inst_100.txt \
   --config config/yaml/config.yaml \
   --plugin build/plugins/bi_knapsack.so \
-  --time 30
+  --time 30 \
+  --seed 42
 \end{lstlisting}
 
 \subsection{Anatomia dos Arquivos Gerados em \texttt{results/}}
@@ -843,7 +845,7 @@ Ao término das \texttt{max\_runs} rodadas, o \texttt{rko-solver} grava automati
   \item \textbf{\texttt{results/Solutions\_RKO.txt}}: Registro detalhado da melhor solução global encontrada, incluindo a meta-heurística autora, o vetor bruto \texttt{objs} e todas as chaves aleatórias \texttt{rk}.
   \item \textbf{\texttt{results/Pool\_Solutions\_RKO.txt}}: Exportação integral do \texttt{SOLVER\_POOL} de elite ordenada por rank (\texttt{[\#01] .. [\#20]}), exibindo para cada solução \texttt{OFV}, \texttt{MH} de origem, \texttt{Best time} relativo, \texttt{Objs} e \texttt{RK} (ideal para reconstrução de fronteiras de Pareto empíricas e cálculo de hipervolume).
   \item \textbf{\texttt{results/Convergence\_Log.csv}}: Histórico temporal de melhorias globais do incumbente ao longo das rodadas.
-  \item \textbf{\texttt{results/QTable\_<method>.txt}}: Tabela $Q(s,a)$ persistida por cada meta-heurística online (\texttt{numStates}, \texttt{numPar}, \texttt{lastState}, vetores de estado \texttt{S} e pares \texttt{alvo:valorQ} em \texttt{A}), pronta para \emph{warm-start} automático em novas execuções.
+  \item \textbf{\texttt{results/QTable\_<method>.txt}}: Tabela $Q(s,a)$ persistida por cada meta-heurística online quando \texttt{qtable\_save: 1} (\texttt{numStates}, \texttt{numPar}, \texttt{lastState}, vetores de estado \texttt{S} e pares \texttt{alvo:valorQ} em \texttt{A}); recarregada apenas quando \texttt{qtable\_load: 1} e a grade de parâmetros coincide dentro de $10^{-9}$.
 \end{enumerate}
 
 % =============================================================================

@@ -35,9 +35,9 @@ Before choosing the next action, `SetQLParameter` updates $\varepsilon$, learnin
 
 $$\varepsilon \leftarrow \max\!\big(\varepsilon_{\min}, \; \varepsilon \cdot (1 - \text{clamp}(\delta, 0, 1))\big)$$
 
-$$\text{lf} = \max\!\left(0.01, \; 1.0 - 0.9 \cdot \frac{t}{\text{MAXTIME}}\right), \qquad \text{df} = 0.8$$
+$$\text{lf} = \max\!\left(0.01, \; 1.0 - 0.9 \cdot \frac{t}{\max(10^{-6}, T_c)}\right), \qquad \text{df} = 0.8$$
 
-where $\varepsilon_{\min} = 0.10$ by default (`0.05` in `ACO`). Depending on the metaheuristic's temporal granularity, Q-Learning actions and rewards operate either **per iteration/generation** (e.g., `SA`, `ILS`, `LNS`, `TS`, `BRKGA`, `BRKGA-CS`, `GA`, `PSO`, `DE`, `ACO`, `IPR`) or **per complete multi-step cycle** (`VNS` over $k=1..k_{\max}$, `GRASP` over grid scales $h_s \to h_e$, and `EILS` over its 5 perturbation levels).
+where $\varepsilon_{\min} = 0.10$ uniformly across all 14 Q-Learning metaheuristics (including `ACO`), and $T_c = \min\{r \cdot T_{\max}, T_{\max} - \text{elapsed}\}$ is the effective floating-point duration of the current cycle (`GetEffectiveCycleTime`). Every metaheuristic emits a **scale-independent binary reward** $R \in \{0.0, 1.0\}$ (`1.0` if the epoch improved the MH's best solution, `0.0` otherwise). Depending on the paradigm, epochs operate either **per iteration/generation** (`ILS`, `TS`, `BRKGA`, `BRKGA-CS` after community local search, `GA`, `PSO`, `DE`, `ACO`, `IPR`) or **per complete multi-step cycle** (`SA` and `ALNS` per cooling cycle, `VNS` over $k = 1 \dots k_{\max}$, `GRASP` over grid scales $h_s \to h_e$, and `EILS` over its 5 perturbation levels).
 
 ### 1.3 Bellman Update & Conditional `UpdateMaxQ`
 
@@ -50,41 +50,48 @@ $$Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \text{lf} \cdot \big(R + \text{df} \cdot 
 
 ### 1.4 Q-Table Persistence (`SaveQTable` / `LoadQTable`)
 
-- At startup (right after `CreateStates`), each online metaheuristic calls `LoadQTable(S, method)` to check `results/QTable_<method>.txt`.
-- The file is loaded **only if** the saved topology (`numStates`, `numPar`, parameter values per state, and action targets `Ai`) matches the current state space within $10^{-6}$.
-- On exit (including time-limit termination via `SOLVER_SHOULD_STOP`), `SaveQTable(S, st, method)` persists the learned Q-Table under `#pragma omp critical(qtable_io_lock)`.
+- At startup (right after `CreateStates`), each online metaheuristic calls `LoadQTable(S, method)` **only when `qtable_load: 1`** (disabled by default, `0`, to preserve statistical independence across runs).
+- The file `results/QTable_<method>.txt` is loaded **only if** the saved topology (`numStates`, `numPar`, parameter values per state within $10^{-9}$, `Qa.size()`, and action targets `Ai`) matches the current state space; otherwise the freshly initialized $\mathcal{U}(0.005, 0.01)$ Q-Table is kept safely.
+- On exit, `SaveQTable(S, st, method)` persists the learned Q-Table under `#pragma omp critical(qtable_io_lock)` **only when `qtable_save: 1`** (enabled by default).
 
 ---
 
-## 2. Local Search: `RVND` & Deterministic Nelder-Mead
+## 2. Shared Operators, `RVND` & Deterministic Nelder-Mead
 
-### 2.1 Decoupled `RVND`
+### 2.1 Shared Perturbation & Key Operators (`ReflectKey`, `ShakeSolution`, `Blending`)
 
-`RVND` (`src/core/method.cpp`) explores three fast random-key neighborhoods over a shuffled permutation `RKorder`, resetting the active neighborhood list whenever an improvement is found and honoring `local_search_strategy` (`1` = First Improvement, `2` = Best Improvement):
+- **`ReflectKey(double v)`**: Reflects out-of-bounds keys back into $[0, 1)$ (reducing modularly by period $2.0$ for $|v| > 10^6$), used by `ChaosLS`, `DE`, `PSO`, and `TS`.
+- **`ShakeSolution(s, betaMin, betaMax, n)`**: Perturbs $K = \min\{n, \lfloor \beta n \rfloor + 1\}$ keys using 5 uniformly sampled moves: *Random*, *Mirror* ($1 - r_i$), *Swap*, *Swap neighbor*, and **Block reversal** (reversing a contiguous segment of length $\ell \ge 2$ in the key-sorted permutation $\pi$, acting as 2-opt for sorting decoders).
+- **`Blending(s1, s2, factor, n)`**: Uniform crossover ($\rho = 0.5$) with optional complementation (`factor == -1`) and random-key mutation probability $\mu = 0.01$.
 
-1. **`SwapLS`**: Pairwise swap of random-key positions ($O(n^2)$).
-2. **`InvertLS`**: Complementary mirror inversion $r_k \leftarrow 1.0 - r_k$ ($O(n)$).
+### 2.2 Decoupled 4-Neighborhood `RVND`
+
+`RVND` (`src/core/method.cpp`) explores **four** problem-independent neighborhoods with a hard cap of `5 * 4 = 20` explorations (`kMaxExplorations = 20`), resetting the active neighborhood list whenever an improvement is found, checking the global cycle deadline via `SOLVER_SHOULD_STOP`, and honoring `local_search_strategy` (`1` = First Improvement, `2` = Best Improvement):
+
+1. **`SwapLS`**: Evaluates $M = \min\{n(n-1)/2, \; 20n\}$ pairs — full enumeration when $n(n-1)/2 \le 20n$, or a random sample of $20n$ distinct pairs for linear $O(n)$ scalability.
+2. **`InvertLS` (Mirror LS)**: Complementary inversion $r_k \leftarrow 1.0 - r_k$ ($O(n)$).
 3. **`FareyLS`**: Sampling across the 18 subintervals of the order-7 Farey sequence $\mathcal{F}_7$ ($18n$ evaluations).
+4. **`ChaosLS`**: Two-step Heun Lorenz attractor ($\sigma=10, \varrho=28, b=8/3, \Delta t=0.01$, 500-step burn-in, 20 steps/move) paired with the logistic map ($u = \frac{2}{\pi}\arcsin\sqrt{x}$) and an adaptive radius ($r_0=0.2, r_{\min}=0.01, r_{\max}=0.5$, contracting by $0.7\times$ on improvement and expanding by $1.5\times$ every $n$ consecutive failures) over $18n$ moves with `ReflectKey` boundary handling.
 
 `NelderMeadSearch` is decoupled from `RVND` so it never inflates the cost of inner local-search calls.
 
-### 2.2 Time-Gated `NelderMeadSearch` Trigger & Feedback Injection
+### 2.3 Time-Gated `NelderMeadSearch` Trigger & Feedback Injection
 
-Across all **13 search metaheuristics** (`SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `LNS`, `TS`, `BRKGA`, `BRKGA-CS`, `GA`, `PSO`, `DE`, `ACO`), `NelderMeadSearch` builds a 3-vertex simplex using two elite solutions sampled under `pool_lock` from `SOLVER_POOL` and executes deterministically based on elapsed time ($\Delta t_{\text{NM}}$):
+Across all **13 search metaheuristics** (`SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `GA`, `PSO`, `DE`, `ACO`), `NelderMeadSearch` builds a 3-vertex simplex using two elite solutions sampled under `pool_lock` from `SOLVER_POOL`, initializes $\chi^{bb} = \chi^0$ (centroid via `Blending`), and iterates while `iter_count <= n && eval_count < n && !SOLVER_SHOULD_STOP`, returning $\chi^{bb}$ on single exit only if $f(\chi^{bb}) < f(\chi^{\text{orig}})$:
 
 ```cpp
-double deltaT_NM = currentTime - lastNM_time;
-if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
+if (const double deltaT_NM = currentTime - lastNM_time;
+    (improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
     NelderMeadSearch(targetSol, solver);
     currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
     lastNM_time = currentTime;
 }
 ```
 
-- **Per-Iteration `improv = 0` Reset**: Every metaheuristic resets `improv = 0` at the top of each iteration/generation, ensuring that even in offline mode (`control_mode: 0`), `improv == 1` strictly reflects a fresh improvement rather than firing continuously every `tau_min_nm`.
+- **Per-Iteration `improv = 0` Reset**: Every metaheuristic resets `improv = 0` at the top of each epoch/generation so `improv == 1` strictly reflects a fresh improvement even in offline mode.
 - **Population & Trajectory Feedback**:
-  - Trajectory MHs (`SA`, `ILS`, `VNS`, `GRASP`, `LNS`, `TS`) apply `NelderMeadSearch` directly to the active working trajectory (`s` or `sCurrent`) before evaluating the Q-Learning reward.
-  - Population/Swarm MHs (`GA`, `PSO`, `BRKGA`, `BRKGA-CS`, `DE`, `ACO`) refine the elite incumbent and feed improvements back into the active population (`Pop[pos1] = bestInd` in `GA`, `Pbest[chosen] = Gbest` in `PSO`, `Pop[0]` in `BRKGA`/`BRKGA-CS`, `archive[0]` in `ACO`).
+  - Trajectory MHs (`SA`, `ILS`, `VNS`, `GRASP`, `ALNS`, `TS`) apply `NelderMeadSearch` directly to the active working trajectory (`s` or `sCurrent`).
+  - Population/Swarm MHs (`GA`, `PSO`, `BRKGA`, `BRKGA-CS`, `DE`, `ACO`) refine the incumbent and replace the **worst** member (`PopNew` in `GA`/`DE`, `Pbest` in `PSO`, or `Pop[0]`/`T[0]` in `BRKGA`/`BRKGA-CS`/`ACO`).
 
 ---
 
@@ -96,7 +103,7 @@ if ((improv && deltaT_NM >= tauMinNM_sec) || (deltaT_NM >= tauMaxNM_sec)) {
 
 Given dimension $n$ and block fraction $\alpha \in \{0.05, 0.10, 0.20\}$:
 
-$$b = \max(1, \lfloor \alpha n \rfloor), \qquad m = \left\lceil \frac{n}{b} \right\rceil = \frac{n + b - 1}{b}$$
+$$b = \text{clamp}(\lceil \alpha n \rceil, 1, n), \qquad m = \left\lceil \frac{n}{b} \right\rceil = \frac{n + b - 1}{b}$$
 
 Each block $\ell \in \{0, \dots, m - 1\}$ covers the contiguous slice $[\ell b, \min((\ell + 1)b, n))$, ensuring 100% key coverage even when $n$ is not divisible by $b$.
 
@@ -111,9 +118,10 @@ Each block $\ell \in \{0, \dots, m - 1\}$ covers the contiguous slice $[\ell b, 
 | `4` | `PR_TRUNCATED` | Truncated | Greedy One-way stopped after $\max(1, \lceil 0.5 d \rceil)$ moves. |
 | `5` | `PR_EXTERNAL` | External | Greedy external path moving away from $x^g$ ($x_k \leftarrow \text{clamp}(1.0 - x_k^g, 0, 0.999999)$) for $d$ steps. |
 
-### 3.3 Online Q-Learning in `IPR`
+### 3.3 Pool Submission & Online Q-Learning in `IPR`
 
-- **Offline (`control_mode: 0`)**: Uses $\alpha = 0.10$ and `PR_ONE_WAY`.
+- **Pool Filter**: Submits $x^*_{\text{path}}$ to `UpdatePoolSolutions` **only if** $f(x^*_{\text{path}}) < \min(f(x^s), f(x^g))$ (in multi-objective Pareto policies `poolUpdateMethod > 0`, also allows non-dominated intermediate solutions relative to both $x^s$ and $x^g$).
+- **YAML Configuration**: Reads $\alpha_b$ and `typePR` from `param-offline.yaml` / `param-online.yaml` (with safe defaults if omitted).
 - **Online (`control_mode: 1`)**: Controls an 18-state space ($\alpha \in \{0.05, 0.10, 0.20\} \times \text{typePR} \in \{0, \dots, 5\}$) with binary reward (evaluated when `numDiff > 0`):
 
 $$r_t = \begin{cases} 1, & \text{if } f(x^*_{\text{path}}) < \min(f(x^s), f(x^g)), \\ 0, & \text{otherwise.} \end{cases}$$
@@ -145,8 +153,8 @@ $$d_i = w_i \cdot \max\!\left(0.0, \; \frac{f_i(x) - z^*_i}{\max(10^{-9}, \; z^{
 
 ## 5. Elite Pool Diversity Policies (`poolUpdateMethod`)
 
-Every candidate submitted to `UpdatePoolSolutions` must first pass a **Global Guardian Filter** that rejects objective/OFV clones ($|\Delta| \le 10^{-9}$) and strictly Pareto-dominated solutions ($M > 1$). Accepted candidates update `SOLVER_POOL` (capacity $P = \text{sizePool}$ for $M=1$, or $P = 2 \cdot \text{sizePool}$ for $M > 1$) under one of three policies:
+Every candidate submitted to `UpdatePoolSolutions` first undergoes a **lock-free atomic pre-filter** (exclusively for single-objective problems or Policy `0`): when the pool is full and $f(s) \ge f(\text{Pool}[P - 1])$ (`ctx.getWorstPoolOfv()`), the candidate returns immediately without acquiring `pool_lock`. Inside `#pragma omp critical(pool_lock)`, candidates must pass a **Global Guardian Filter** (`IsDuplicateOrDominated`) that rejects objective/OFV clones ($|\Delta| \le 10^{-9}$) and strictly Pareto-dominated solutions ($M > 1$). Accepted candidates update `SOLVER_POOL` (capacity $P = \text{sizePool}$ for $M=1$, or $P = 2 \cdot \text{sizePool}$ for $M > 1$) under one of three policies:
 
-- **`0` — Tactical Cosine Similarity Replacement (Default)**: If $f(s) < f(\text{Pool}[P-1])$, replaces the individual in the **lower half** of the pool ($\lfloor P/2 \rfloor \le i < P$ with $f(\text{Pool}[i]) > f(s)$) that maximizes cosine similarity $\cos(s.\text{rk}, \text{Pool}[i].\text{rk})$, preserving diverse genetic structures.
-- **`1` — NSGA-II Pareto Ranking & Crowding Distance**: Merges $\text{Pool} \cup \{s\}$, performs Fast Non-Dominated Sorting ($\mathcal{F}_1, \mathcal{F}_2, \dots$) and Crowding Distance assignment, and retains the top $P$ individuals.
+- **`0` — Tactical Cosine Similarity Replacement (Default)**: If $f(s) < f(\text{Pool}[P-1])$, replaces the individual among **all** strictly worse pool solutions ($0 \le i < P$ with $f(\text{Pool}[i]) > f(s)$) that maximizes cosine similarity $\cos(s.\text{rk}, \text{Pool}[i].\text{rk})$, preserving diverse genetic structures.
+- **`1` — NSGA-II Pareto Ranking & Crowding Distance**: Merges $\text{Pool} \cup \{s\}$, performs Fast Non-Dominated Sorting ($\mathcal{F}_1, \mathcal{F}_2, \dots$) and Crowding Distance assignment, and retains the top $P$ individuals (bypassing the lock-free scalar pre-filter so Rank-1 trade-offs are never dropped).
 - **`2` — Spatial Frontier Niche Geometry ($M \ge 2$)**: Projects solutions onto the chord connecting extreme Pareto anchors $(E_0, E_1)$, partitioning $[0, 1]$ into $K = 5$ niches of capacity $C = \lceil P / K \rceil$. Under-populated niches evict the worst orthogonal-distance point from overcrowded niches to fill gaps along the Pareto front.

@@ -41,7 +41,7 @@ struct SolverState {
 
 #### Key Public Methods (`RkoSolver`)
 ```cpp
-// Parses CLI flags (-i/--instance, -c/--config, -t/--time, -p/--plugin)
+// Parses CLI flags (-i/--instance, -c/--config, -t/--time, -p/--plugin, -s/--seed)
 void parseArguments(int argc, char *argv[]);
 
 // Loads configuration parameters from a YAML file (throws ConfigurationException)
@@ -75,23 +75,30 @@ Thread-safe Singleton managing shared solver state across OpenMP threads: the el
 ```cpp
 static SolverContext &instance();
 
-// Elite Solution Pool Access & Re-Scalarization (protect with #pragma omp critical(pool_lock))
+// Elite Solution Pool Access, Lock-Free Atomics & Re-Scalarization
 std::vector<TSol> &getPool();
 [[nodiscard]] const std::vector<TSol> &getPool() const;
+void refreshPoolAtomics(size_t targetCapacity);
+[[nodiscard]] bool isPoolFull() const;
+[[nodiscard]] double getWorstPoolOfv() const;
 void initializePool(size_t size);
 void clearPool();
-void sortPool(); // Uses std::ranges::sort(pool_, {}, &TSol::ofv)
+void sortPool(); // Uses std::ranges::sort(pool_, {}, &TSol::ofv) + refreshPoolAtomics
 void rescalarizePool(IScalarizer &scalarizer,
                      const std::vector<double> &lambda,
                      const std::vector<double> &idealPoint,
                      const std::vector<double> &nadirPoint);
 [[nodiscard]] TSol getBestSolution() const; // Throws PoolException if empty
 
-// Run timing helpers (used for relative best_time tracking)
+// Run & Cycle Budget Timing (steady_clock)
 void setRunStartTime(double t);
 [[nodiscard]] double getRunStartTime() const;
+void setCycleBudget(double cycle_start_sec, double cycle_duration_sec);
+void clearCycleBudget();
+[[nodiscard]] double getCycleDuration() const;
+[[nodiscard]] double getCycleDeadline() const;
 
-// OpenMP Synchronization & Stop Control
+// OpenMP Synchronization & Stop Control (checks stop flag AND global cycleDeadline_)
 void signalStop();
 [[nodiscard]] bool shouldStop() const;
 void resetStopFlag();
@@ -99,6 +106,9 @@ void resetStopFlag();
 // Thread-Safe Cache-Aligned Random Number Generator (PaddedRng, prime-strided seeds)
 std::mt19937 &getRng();
 void setSeed(unsigned int baseSeed, int min_threads = 32);
+
+// Inline helper in rkolib::core
+[[nodiscard]] inline double GetEffectiveCycleTime(const TRunData &runData);
 ```
 
 ---
@@ -183,16 +193,19 @@ struct TSol {
 };
 
 struct TRunData {
-  int strategy;              // Local search strategy (1 = First Improvement, 2 = Best Improvement)
-  int control;               // Parameter control mode (0 = Offline Tuning, 1 = Online Q-Learning)
-  int MAXTIME;               // Maximum execution time in seconds
-  int MAXRUNS;               // Maximum number of independent runs
-  int debug;                 // Debug output level (0 = File output, 1 = Terminal logs)
-  float restart;             // Restart threshold multiplier
-  int sizePool;              // Base elite solution pool size (doubled when M > 1)
+  int strategy = 1;          // Local search strategy (1 = First Improvement, 2 = Best Improvement)
+  int control = 0;           // Parameter control mode (0 = Offline Tuning, 1 = Online Q-Learning)
+  int MAXTIME = 1;           // Maximum execution time in seconds
+  int MAXRUNS = 1;           // Maximum number of independent runs
+  int debug = 0;             // Debug output level (0 = File output, 1 = Terminal logs)
+  float restart = 1.0f;      // Cycle fraction r of MAXTIME (1.0 = single cycle)
+  int sizePool = 10;         // Base elite solution pool size (doubled when M > 1)
   int poolUpdateMethod = 0;  // Pool policy (0 = Cosine Diversity, 1 = NSGA-II, 2 = Spatial Niche Geometry)
   float tauMinNM = 0.005f;   // Minimum fraction of MAXTIME between Nelder-Mead calls
   float tauMaxNM = 0.20f;    // Maximum fraction of MAXTIME without a Nelder-Mead call
+  unsigned int seed = 0;     // 0 = clock; >0 = deterministic base seed
+  int qtableLoad = 0;        // 1 = load saved Q-Table on startup (default 0)
+  int qtableSave = 1;        // 1 = save Q-Table at end of cycle (default 1)
 };
 ```
 
@@ -253,8 +266,8 @@ void CreateStates(const std::vector<std::vector<double>> &parameters,
 [[nodiscard]] double ComputeDelta(double oldBest, double newBest,
                                   double delta_max = 0.1);
 
-// Improvement-based epsilon decay with floor epsilon_min (default 0.1)
-void SetQLParameter(double &epsilon, double &lf, double &df, int MAXTIME,
+// Improvement-based epsilon decay with floor epsilon_min (default 0.1) and safe double cycleTime
+void SetQLParameter(double &epsilon, double &lf, double &df, double cycleTime,
                     float currentTime, float delta, double epsilon_min = 0.1);
 
 // Cosine annealing with warm restarts (uses std::numbers::pi and QlCosineSchedule)
@@ -284,12 +297,14 @@ void PrintPolicy(const std::vector<TState> &S, int st);
 *Headers: [`include/rkolib/core/method.hpp`](https://github.com/zefilho/rko-solver/blob/main/include/rkolib/core/method.hpp), [`include/rkolib/utils/io.hpp`](https://github.com/zefilho/rko-solver/blob/main/include/rkolib/utils/io.hpp)*
 
 ### Core Search & Pool Functions (`rkolib::core`)
-- **`CreatePoolSolutions(solver, sizePool)`**: Two-pass pool initialization ensuring consolidated Ideal/Nadir reference points and clone mutation.
-- **`UpdatePoolSolutions(sol, std::string_view mh, debug, updateMethod)`**: Thread-safe (`pool_lock`) elite pool update supporting Cosine Similarity diversity (`0`), NSGA-II (`1`), and Spatial Frontier Niche Geometry (`2`).
-- **`RVND(s, solver, strategy, RKorder)`**: Randomized Variable Neighborhood Descent over `SwapLS`, `InvertLS`, and `FareyLS` (`using enum LS`).
-- **`NelderMeadSearch(x1, solver)`**: Simplex search over random keys using thread-safe pool sampling (`pool_lock`).
+- **`CreatePoolSolutions(solver, sizePool)`**: Two-pass pool initialization ensuring consolidated Ideal/Nadir reference points, $\lceil 0.2n \rceil$ clone mutation, and atomic pool refresh.
+- **`UpdatePoolSolutions(sol, std::string_view mh, debug, updateMethod)`**: Lock-free atomic pre-filter (mono-objective / Policy `0`) + thread-safe (`pool_lock`) elite pool update supporting full-pool Cosine Similarity diversity (`0`), NSGA-II (`1`), and Spatial Frontier Niche Geometry (`2`).
+- **`ReflectKey(double v)`**: Inline `noexcept` reflection of out-of-bounds keys into $[0, 1)$ (with period-2 modular reduction for $|v| > 10^6$).
+- **`ShakeSolution(s, betaMin, betaMax, n)`**: 5-move random-key perturbation (*Random*, *Mirror*, *Swap*, *Swap neighbor*, *Block reversal*).
+- **`RVND(s, solver, strategy, RKorder)`**: 4-neighborhood Randomized Variable Neighborhood Descent (`SwapLS` $O(20n)$, `InvertLS`, `FareyLS`, `ChaosLS`) capped at 20 explorations.
+- **`NelderMeadSearch(x1, solver)`**: Simplex search over random keys (`Blending` with $\mu = 0.01$, `it <= n && ev < n && !SOLVER_SHOULD_STOP`, single-exit safe restoration of `x1`).
 - **`readParameters` / `readParametersYaml(std::string_view method, ...)`**: Thread-safe parameter loading using `std::filesystem::path` and fallback resolution (`LoadYamlWithFallback`).
-- **`[[nodiscard]]` Utilities**: `sortByFitness`, `randomico`, `irandomico`, `get_time_in_seconds`, `Blending`.
+- **`[[nodiscard]]` Utilities**: `sortByFitness`, `randomico`, `irandomico`, `get_time_in_seconds` (`steady_clock`), `ReflectKey`, `Blending`.
 
 ### IO Utilities (`rkolib::utils`)
 All IO utilities accept non-owning views (`std::span<const T>`, `std::string_view`) and `std::filesystem::path` output directories:
@@ -334,18 +349,18 @@ All metaheuristics conform to `std::function<void(const core::TRunData &, RkoSol
 
 | Metaheuristic | Description | Source |
 | :--- | :--- | :--- |
-| **`SA`** | Simulated Annealing ($T > 10^{-5}$, $0.5 \, T_0$ reannealing, pre-reward `NelderMeadSearch(s)`, `SaConfig`/`SaRunState`, Q-Learning) | [`src/mh/sa.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/sa.cpp) |
+| **`SA`** | Simulated Annealing (relative temp $\bar{\Delta}$, $T \le 0.01$, $0.5\,T_0$ reannealing, post-level `RVND(sBest)`, pool diversification, 5-param cycle Q-Learning) | [`src/mh/sa.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/sa.cpp) |
 | **`ILS`** | Iterated Local Search (`sCurrent`/`sBest`, `IlsAcceptPolicy::kRestart`, `RVND`, `NelderMeadSearch(sCurrent)`, binary Q-Learning) | [`src/mh/ils.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ils.cpp) |
 | **`EILS`** | Enhanced Iterated Local Search (5 perturbation levels, `Nmax` failures, `RVND`, `NelderMeadSearch`, cycle-based Q-Learning) | [`src/mh/eils.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/eils.cpp) |
-| **`VNS`** | Variable Neighborhood Search (best-of-10 init, `RVND`, inner-loop `NelderMeadSearch(s)`, Q-Learning) | [`src/mh/vns.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/vns.cpp) |
-| **`GRASP`** | Continuous GRASP (bidirectional grid `LineSearch`, `std::lerp` RCL, `RVND`, inner `NelderMeadSearch(s)`, 12-state Q-Learning) | [`src/mh/grasp.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/grasp.cpp) |
-| **`LNS`** | Large Neighborhood Search (Farey $\mathcal{F}_7$ repair, SA cooling, `LnsConfig`/`LnsRunState`, `NelderMeadSearch(s)`, Q-Learning) | [`src/mh/lns.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/lns.cpp) |
-| **`TS`** | Tabu Search (`std::ranges::any_of` + `std::erase_if` tenure list, aspiration, diversification + `RVND`, `NelderMeadSearch`, Q-Learning) | [`src/mh/ts.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ts.cpp) |
-| **`BRKGA`** | Biased Random-Key Genetic Algorithm (hybrid `PUX` with fitness swap, Q-Learning, `NelderMeadSearch`) | [`src/mh/brkga.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/brkga.cpp) |
-| **`BRKGA-CS`** | BRKGA with Community Search (Pearson LP clustering, `double rhoe` `ChaoticInd`, selective `RVND`, `NelderMeadSearch`) | [`src/mh/brkga_cs.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/brkga_cs.cpp) |
-| **`PSO`** | Particle Swarm Optimization (Q-Learning, `PsoSwarm`/`PsoParams`, `NelderMeadSearch` with `Pbest` feedback injection) | [`src/mh/pso.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/pso.cpp) |
-| **`GA`** | Genetic Algorithm (tournament selection, Q-Learning, `NelderMeadSearch` with `Pop` feedback injection) | [`src/mh/ga.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ga.cpp) |
-| **`DE`** | Differential Evolution (50/50 `rand/1` & `current-to-best/1`, toroidal wrap-around, 5% `RVND`, `NelderMeadSearch`, Q-Learning) | [`src/mh/de.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/de.cpp) |
-| **`ACO`** | Continuous Ant Colony Optimization $\text{ACO}_{\mathbb{R}}$ (Gaussian archive with `std::numbers::pi`, rejection sampling, $\varepsilon_{\min}=0.05$, `NelderMeadSearch`, Q-Learning) | [`src/mh/aco.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/aco.cpp) |
-| **`IPR`** | Implicit Path-Relinking (contiguous blocks, `enum class PRType` 6 strategies, 18-state online Q-Learning) | [`src/mh/ipr.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ipr.cpp) |
+| **`VNS`** | Variable Neighborhood Search (best-of-10 init, $k=1$ reset + plateau walk, $\beta \le 1$, `RVND`, inner `NelderMeadSearch(s)`, binary Q-Learning) | [`src/mh/vns.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/vns.cpp) |
+| **`GRASP`** | Continuous GRASP (exact $q = \lceil \log_2(1/h) \rceil + 1$ `LineSearch`, relative Metropolis $\bar{\Delta}$, offline $\alpha \sim \mathcal{U}(0.1, 0.9)$, `RVND`, `NelderMeadSearch`, 12-state Q-Learning) | [`src/mh/grasp.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/grasp.cpp) |
+| **`ALNS`** | Adaptive Large Neighborhood Search (4 Destroy / 3 Repair with Farey-6, roulette weights `33/9/13/0` every 50 steps, selective `RVND`, relative SA, pool diversification, cycle Q-Learning) | [`src/mh/alns.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/alns.cpp) |
+| **`TS`** | Tabu Search ($\lceil \nu n \rceil$ sample, 5 adaptive moves `33/9/1` every 20 iters, per-key `tabu[i]`, aspiration by default, copy `RVND`, `NelderMeadSearch`, binary Q-Learning) | [`src/mh/ts.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ts.cpp) |
+| **`BRKGA`** | Biased Random-Key Genetic Algorithm (`const Pop` `PUX` with $b \ne a$, `std::lround`, best-offspring `RVND`, `NelderMeadSearch`, binary Q-Learning) | [`src/mh/brkga.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/brkga.cpp) |
+| **`BRKGA-CS`** | BRKGA with Community Search (Pearson LP with `SOLVER_RNG` & 100-pass cap, best-per-community `PromisingLP`, top-5 `RVND`, post-CS binary Q-Learning) | [`src/mh/brkga_cs.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/brkga_cs.cpp) |
+| **`PSO`** | Particle Swarm Optimization ($\mathcal{U}(-0.1, 0.1)$ init, ring topology $G^i$, `ReflectKey` + velocity flip, best-particle `RVND`, 20% stagnation restart, binary Q-Learning) | [`src/mh/pso.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/pso.cpp) |
+| **`GA`** | Genetic Algorithm (tournament, independent mutation, best-offspring `RVND`, elitism, worst-slot `NelderMeadSearch`, binary Q-Learning) | [`src/mh/ga.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ga.cpp) |
+| **`DE`** | Differential Evolution (per-individual `rand/1` & `current-to-best/1`, `ReflectKey`, $T = \sigma_f(P)(1 - t/T_c)$, best-trial `RVND`, worst-slot NM, binary Q-Learning) | [`src/mh/de.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/de.cpp) |
+| **`ACO`** | Continuous Ant Colony Optimization $\text{ACO}_{\mathbb{R}}$ (precomputed Gaussian probs, $\sigma \ge 10^{-3}$, best-ant `RVND`, $\varepsilon_{\min}=0.1$, `NelderMeadSearch`, binary Q-Learning) | [`src/mh/aco.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/aco.cpp) |
+| **`IPR`** | Implicit Path-Relinking ($\lceil \alpha_b n \rceil$ blocks, `enum class PRType` 6 strategies, strict/Pareto pool filter, YAML-configured 18-state Q-Learning) | [`src/mh/ipr.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ipr.cpp) |
 | **`MultiStart`** | Parameter-free continuous random-key sampling baseline | [`src/mh/multistart.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/multistart.cpp) |

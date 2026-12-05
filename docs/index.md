@@ -27,14 +27,14 @@ flowchart LR
 ```
 
 ### Key Features
-- **15 Registered Metaheuristics**: `SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `LNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO`, `IPR`, and `MultiStart` (see [Metaheuristics Catalog](metaheuristics.md)).
-- **Online Q-Learning Parameter Control (`control_mode: 1`)**: Reinforcement learning engine using $O(|\mathcal{S}| \cdot m)$ adjacent M/D/A action topology, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), configurable exploration floor ($\varepsilon_{\min} = 0.1$, or `0.05` in `ACO`), conditional `UpdateMaxQ`, and thread-safe Q-Table persistence (`results/QTable_<method>.txt`).
-- **Deterministic Time-Gated Nelder-Mead & Decoupled `RVND`**: `RVND` focuses strictly on `SwapLS`, `InvertLS`, and `FareyLS`, while `NelderMeadSearch` is triggered across all **13 search metaheuristics** via configurable `tau_min_nm` and `tau_max_nm` time fractions with per-iteration `improv = 0` resets.
-- **Implicit Path-Relinking (`IPR`) with 6 Strategies**: Contiguous block coverage supporting `One-way`, `Back-and-Forth`, `Mixed`, `GRAPR`, `Truncated`, and `External` trajectories, tuned online by an 18-state Q-Learning controller.
+- **15 Registered Metaheuristics (`RKO v3`)**: `SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO`, `IPR`, and `MultiStart` (see [Metaheuristics Catalog](metaheuristics.md)).
+- **Online Q-Learning Parameter Control (`control_mode: 1`)**: Reinforcement learning engine using $O(|\mathcal{S}| \cdot m)$ adjacent M/D/A action topology, **universal binary reward** $R \in \{0, 1\}$, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), uniform exploration floor ($\varepsilon_{\min} = 0.1$), floating-point cycle duration (`double cycleTime`), and conditional Q-Table persistence (`qtable_load: 0`, `qtable_save: 1` by default).
+- **Shortened Final Cycles & Global `steady_clock` Deadline**: Cycles run for $T_c = \min\{r \cdot T_{\max}, T_{\max} - \text{elapsed}\}$, and `SOLVER_SHOULD_STOP` checks both the cooperative stop flag and the global cycle deadline inside all local searches and `NelderMeadSearch`.
+- **4-Neighborhood `RVND` & Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS` ($M = \min\{n(n-1)/2, 20n\}$), `InvertLS`, `FareyLS`, and `ChaosLS` (Lorenz + logistic map, $18n$ moves) with a 20-exploration cap, while `NelderMeadSearch` (`it <= n && ev < n`) is triggered across all **13 search metaheuristics** via `tau_min_nm` and `tau_max_nm`.
+- **Implicit Path-Relinking (`IPR`) with 6 Strategies**: Contiguous block coverage ($\lceil \alpha_b n \rceil$) supporting `One-way`, `Back-and-Forth`, `Mixed`, `GRAPR`, `Truncated`, and `External` trajectories, YAML-configurable and tuned online by an 18-state Q-Learning controller.
 - **Multi-Objective Optimization & Anti-Drift Sync**: Native support for single- and multi-objective problems with `Tchebycheff`, `WeightedSum`, Ideal/Nadir-normalized `Gini_Coefficient`, and `Lexicographic_MinMax` scalarizers, plus automatic pool re-scalarization whenever reference points shift.
-- **Three Elite Pool Diversity Policies (`poolUpdateMethod`)**: Supports Cosine Similarity tactical replacement (`0`), NSGA-II non-dominated sorting & crowding distance (`1`), and Spatial Frontier Niche Geometry (`2`).
+- **Lock-Free Elite Pool Filter & Three Diversity Policies (`poolUpdateMethod`)**: Lock-free atomic pre-filtering (`worstPoolOfv_`) for single-objective / Policy `0` before `pool_lock`, full-pool Cosine Similarity replacement (`0`), NSGA-II non-dominated sorting & crowding distance (`1`), and Spatial Frontier Niche Geometry (`2`).
 - **Modern C++20 HPC Engineering & Exception Safety**: Modular `SolverConfig`/`SolverState` separation, header-only `rkolib::core::RkoSolverException` hierarchy, `std::bit_cast` symbol loading, `<ranges>`, `std::span`, `std::string_view`, `std::filesystem::path`, `[[nodiscard]]`, and zero compiler warnings under `-Wall -Wextra`.
-- **Thread-Safe Elite Solution Pool & IO**: Synchronized via `#pragma omp critical(pool_lock)` with 64-byte cache-line-aligned `PaddedRng` generators and comprehensive output logs in `results/`.
 
 ---
 
@@ -76,6 +76,7 @@ The solver is executed from the project root via CLI, providing the instance fil
 - `-t`, `--time`: Maximum execution time in seconds (`MAXTIME`).
 - `-c`, `--config`: Path to the YAML configuration file (defaults to `config/yaml/config.yaml`).
 - `-p`, `--plugin`: Path to the problem dynamic library (`.so` or `.dll`).
+- `-s`, `--seed`: Optional deterministic base random seed (`0` = system clock; overrides `execution_settings.seed` in YAML).
 
 ### Generated Output Files (`results/`)
 
@@ -88,7 +89,7 @@ Default configuration (`config/yaml/param-*.yaml`) and output paths (`results/`)
 | `results/Solutions_RKO.txt` | Detailed record of the global best solution, originating MH, raw `objs`, and random-key vector `rk`. |
 | `results/Pool_Solutions_RKO.txt` | Full elite pool dump (`OFV`, originating `MH`, relative `Best time`, `Objs`, `RK`). |
 | `results/Convergence_Log.csv` | Timestamped incumbent improvement trajectory across runs. |
-| `results/QTable_<method>.txt` | Persisted Q-Table per metaheuristic when `control_mode: 1` (auto-reloaded on compatible subsequent runs). |
+| `results/QTable_<method>.txt` | Persisted Q-Table per metaheuristic when `control_mode: 1` and `qtable_save: 1` (reloaded only when `qtable_load: 1` and parameter grids match within $10^{-9}$). |
 
 ---
 
@@ -104,7 +105,7 @@ metaheuristics:
   - BRKGA-CS
   - PSO
   - GA
-  - LNS
+  - ALNS
   - GRASP
   - IPR
   - DE
@@ -117,6 +118,9 @@ execution_settings:
   max_runs: 10         # Maximum number of runs
   debug_mode: 0        # 0: File Output (CSV/TXT), 1: Terminal Debug Output
   control_mode: 1      # 0: Offline Tuning, 1: Online Control (Q-Learning)
+  seed: 0              # 0: System clock; >0: Deterministic reproducible base seed
+  qtable_load: 0       # 0: Clean Q-Table (independent runs); 1: Load saved Q-Table
+  qtable_save: 1       # 0: Do not save; 1: Save Q-Table at end of cycle
 
 # Search Parameters
 search_parameters:
