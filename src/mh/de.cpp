@@ -24,6 +24,7 @@ static void UpdatePopulationDE(int sizePop, std::vector<TSol> &Pop,
   const auto oldPsize = static_cast<int>(Pop.size());
 
   if (oldPsize > sizePop) {
+    std::ranges::sort(Pop, sortByFitness);
     Pop.resize(sizePop);
   } else if (oldPsize < sizePop) {
     Pop.resize(sizePop);
@@ -59,17 +60,15 @@ static TSol GenerateTrialDE(int targetIdx, int sizePop, double Cr, double F,
   trial.rk.resize(dim);
   int jrand = irandomico(0, dim - 1);
 
+  const bool useRand1 = (randomico(0.0, 1.0) < 0.5);
   for (int j = 0; j < dim; ++j) {
     if (randomico(0, 1) <= Cr || j == jrand) {
-      double v;
-      if (randomico(0, 1) < 0.5) {
-        v = Pop[r1].rk[j] + (F * (Pop[r2].rk[j] - Pop[r3].rk[j]));
-      } else {
-        v = Pop[targetIdx].rk[j] + F * (bestInd.rk[j] - Pop[r1].rk[j]) +
-            F * (Pop[r2].rk[j] - Pop[r3].rk[j]);
-      }
-      // Wrap-around repair to [0, 1)
-      trial.rk[j] = std::clamp(v - std::floor(v), 0.0, 0.9999999);
+      const double v =
+          useRand1
+              ? (Pop[r1].rk[j] + (F * (Pop[r2].rk[j] - Pop[r3].rk[j])))
+              : (Pop[targetIdx].rk[j] + F * (bestInd.rk[j] - Pop[r1].rk[j]) +
+                 F * (Pop[r2].rk[j] - Pop[r3].rk[j]));
+      trial.rk[j] = ReflectKey(v);
     } else {
       trial.rk[j] = Pop[targetIdx].rk[j];
     }
@@ -92,6 +91,29 @@ struct DeGenerationState {
   std::string_view method = "DE";
 };
 
+[[nodiscard]] static double ComputePopulationStdDev(const std::vector<TSol> &Pop) {
+  double sum = 0.0;
+  int count = 0;
+  for (const auto &sol : Pop) {
+    if (std::isfinite(sol.ofv)) {
+      sum += sol.ofv;
+      ++count;
+    }
+  }
+  if (count <= 1) {
+    return 0.0;
+  }
+  const double mean = sum / static_cast<double>(count);
+  double sq_sum = 0.0;
+  for (const auto &sol : Pop) {
+    if (std::isfinite(sol.ofv)) {
+      const double diff = sol.ofv - mean;
+      sq_sum += diff * diff;
+    }
+  }
+  return std::sqrt(sq_sum / static_cast<double>(count));
+}
+
 // -------------------------------------------------------------------------
 // Helper Function: EvolveGenerationDE
 // -------------------------------------------------------------------------
@@ -101,6 +123,14 @@ EvolveGenerationDE(const std::vector<TSol> &Pop, std::vector<TSol> &PopNew,
                    RkoSolver &solver, const TRunData &runData) {
   const double maxTimeRestart =
       std::max(1e-9, GetEffectiveCycleTime(runData));
+  const double sigmaF = ComputePopulationStdDev(Pop);
+  const double temp =
+      sigmaF * std::max(0.0, 1.0 - static_cast<double>(state.current_time) /
+                                       maxTimeRestart);
+
+  TSol bestTrial;
+  bestTrial.ofv = std::numeric_limits<double>::infinity();
+  int bestTrialIdx = -1;
 
   for (int i = 0; i < state.size_pop; ++i) {
     if (SOLVER_SHOULD_STOP) {
@@ -114,20 +144,19 @@ EvolveGenerationDE(const std::vector<TSol> &Pop, std::vector<TSol> &PopNew,
     TSol trial = GenerateTrialDE(i, state.size_pop, state.cr, state.f, Pop,
                                  state.best_ind, solver);
 
-    if (randomico(0, 1) < 0.05) {
-      RVND(trial, solver, runData.strategy, RKorder);
+    if (trial.ofv < bestTrial.ofv) {
+      bestTrial = trial;
+      bestTrialIdx = i;
     }
 
     if (trial.ofv <= Pop[i].ofv) {
       PopNew[i] = trial;
+    } else if (temp > 1e-12 &&
+               randomico(0.0, 1.0) <
+                   std::exp(-(trial.ofv - Pop[i].ofv) / temp)) {
+      PopNew[i] = trial;
     } else {
-      const double denom = std::max(
-          1e-9, 1000.0 - 1000.0 * (state.current_time / maxTimeRestart));
-      if (randomico(0, 1) < std::exp(-(trial.ofv - Pop[i].ofv) / denom)) {
-        PopNew[i] = trial;
-      } else {
-        PopNew[i] = Pop[i];
-      }
+      PopNew[i] = Pop[i];
     }
 
     if (PopNew[i].ofv < state.best_ind.ofv) {
@@ -146,6 +175,30 @@ EvolveGenerationDE(const std::vector<TSol> &Pop, std::vector<TSol> &PopNew,
                           runData.poolUpdateMethod);
     }
   }
+
+  // Apply RVND once per generation on the best trial vector (Alg. 16 line 15)
+  if (bestTrialIdx != -1 && !SOLVER_SHOULD_STOP) {
+    RVND(bestTrial, solver, runData.strategy, RKorder);
+    if (bestTrial.ofv <= PopNew[bestTrialIdx].ofv) {
+      PopNew[bestTrialIdx] = bestTrial;
+    }
+    if (bestTrial.ofv < state.best_ind.ofv) {
+      state.delta =
+          std::max(state.delta, ComputeDelta(state.best_ind.ofv, bestTrial.ofv));
+      state.best_ind = bestTrial;
+      state.best_generation = state.num_generations;
+      state.improv = 1;
+      if (runData.debug > 0) {
+        std::cout
+            << "[DEBUG][MH] DE (RVND) encontrou novo melhor individuo na geracao "
+            << state.num_generations << ": ofv=" << state.best_ind.ofv
+            << std::endl;
+      }
+      UpdatePoolSolutions(state.best_ind, state.method, runData.debug,
+                          runData.poolUpdateMethod);
+    }
+  }
+
   return true;
 }
 
@@ -298,8 +351,7 @@ void DE(const TRunData &runData, RkoSolver &solver) {
         bestGeneration = numGenerations;
         improv = 1;
         if (!PopNew.empty()) {
-          int pos = irandomico(0, static_cast<int>(PopNew.size()) - 1);
-          PopNew[pos] = bestInd;
+          *std::ranges::max_element(PopNew, {}, &TSol::ofv) = bestInd;
         }
         if (runData.debug > 0) {
           std::cout << "[DEBUG][MH] DE (LS) encontrou novo melhor individuo: ofv="

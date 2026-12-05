@@ -43,7 +43,8 @@ static void LineSearch(TSol s, float h, int i, double &bestZ, double &bestF,
 
   int q = 1;
   if (h > 1e-9f) {
-    q = static_cast<int>(std::ceil(std::log2(static_cast<int>(1.0 / h)))) + 1;
+    q = static_cast<int>(std::ceil(std::log2(1.0 / static_cast<double>(h)))) +
+        1;
   }
   if (q > static_cast<int>(rk.size())) {
     q = static_cast<int>(rk.size());
@@ -179,6 +180,7 @@ struct GraspStepState {
   int iter = 0;
   int improv = 0;
   double delta = 0.0;
+  double avg_delta = 0.0;
   float current_time = 0.0f;
   double start_time_mh = 0.0;
   double last_nm_time = 0.0;
@@ -207,7 +209,10 @@ struct GraspStepState {
   step.iter++;
 
   TSol sLine = s;
-  ConstrutiveGreedyRandomized(sLine, step.h, step.alpha_grasp, solver);
+  const float effectiveAlpha =
+      (runData.control == 0) ? static_cast<float>(randomico(0.1, 0.9))
+                             : step.alpha_grasp;
+  ConstrutiveGreedyRandomized(sLine, step.h, effectiveAlpha, solver);
 
   step.s_line_best = sLine;
   RVND(step.s_line_best, solver, runData.strategy, step.rk_order);
@@ -229,13 +234,17 @@ struct GraspStepState {
     step.h /= 2.0f;
   }
 
-  if (step.s_line_best.ofv < s.ofv) {
+  if (step.s_line_best.ofv <= s.ofv) {
     s = step.s_line_best;
   } else {
-    const double T =
-        100.0 * (1.0 - step.current_time / (GetEffectiveCycleTime(runData)));
-    if (T > 0.0 &&
-        randomico(0.0, 1.0) < std::exp(-(step.s_line_best.ofv - s.ofv) / T)) {
+    const double diff = step.s_line_best.ofv - s.ofv;
+    step.avg_delta = (step.avg_delta == 0.0)
+                         ? diff
+                         : (0.9 * step.avg_delta + 0.1 * diff);
+    const double T = std::max(
+        0.0, 1.0 - step.current_time / GetEffectiveCycleTime(runData));
+    const double denom = T * step.avg_delta;
+    if (denom > 1e-12 && randomico(0.0, 1.0) < std::exp(-diff / denom)) {
       s = step.s_line_best;
     }
   }
@@ -260,10 +269,10 @@ struct GraspStepState {
             << "[DEBUG][MH] GRASP (LS) encontrou nova melhor solucao na iteracao "
             << step.iter << ": ofv=" << sBest.ofv << std::endl;
       }
+      UpdatePoolSolutions(sBest, step.method, runData.debug,
+                          runData.poolUpdateMethod);
     }
   }
-
-  UpdatePoolSolutions(s, step.method, runData.debug, runData.poolUpdateMethod);
 
   step.current_time =
       static_cast<float>(get_time_in_seconds() - step.start_time_mh);
@@ -341,6 +350,7 @@ void GRASP(const TRunData &runData, RkoSolver &solver) {
   solver.decodeSolution(s);
   sBest = s;
   sLineBest = s;
+  UpdatePoolSolutions(sBest, method, runData.debug, runData.poolUpdateMethod);
 
   GraspStepState step{
       .h = hs,

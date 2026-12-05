@@ -8,6 +8,7 @@
 #include <numeric>
 #include <random>
 #include <ranges>
+#include <span>
 #include <vector>
 
 #include "rkolib/core/method.hpp"
@@ -31,6 +32,8 @@ static void UpdateArchiveSize(std::vector<TSol> &T, int archive_size,
   } else if (oldPsize < archive_size) {
     T.resize(archive_size);
     int dim = solver.getProblemDimension();
+  std::vector<int> RKorder(dim);
+  std::iota(RKorder.begin(), RKorder.end(), 0);
     for (int i = oldPsize; i < archive_size; i++) {
       CreateInitialSolutions(T[i], dim);
       solver.decodeSolution(T[i]);
@@ -82,28 +85,40 @@ static double ACO_calculate_std_dev(int archive_size, double xi_param,
   return xi_param * (sum_distances / k_minus_1);
 }
 
+[[nodiscard]] static std::vector<double>
+ACO_compute_probabilities(int archive_size, double q_param) {
+  std::vector<double> probs(archive_size);
+  double total_weight = 0.0;
+  for (int l = 0; l < archive_size; ++l) {
+    probs[l] = ACO_calculate_weight(archive_size, q_param, l + 1);
+    total_weight += probs[l];
+  }
+
+  if (total_weight > 0.0) {
+    for (double &p : probs) {
+      p /= total_weight;
+    }
+  } else if (archive_size > 0) {
+    std::ranges::fill(probs, 1.0 / static_cast<double>(archive_size));
+  }
+  return probs;
+}
+
 // -------------------------------------------------------------------------
 // Helper Function: ACO_construct_solution
 // -------------------------------------------------------------------------
-static TSol ACO_construct_solution(int archive_size, double q_param,
+static TSol ACO_construct_solution(int archive_size,
+                                   std::span<const double> probs,
                                    double xi_param, const std::vector<TSol> &T,
                                    int n) {
   TSol new_sol;
   new_sol.rk.resize(n);
 
-  std::vector<double> weights(archive_size);
-  double total_weight = 0.0;
-  for (int l = 0; l < archive_size; ++l) {
-    weights[l] = ACO_calculate_weight(archive_size, q_param, l + 1);
-    total_weight += weights[l];
-  }
-
   int chosen_solution_idx = -1;
-  double rand_val = randomico(0, 1);
+  const double rand_val = randomico(0, 1);
   double cumulative_prob = 0.0;
   for (int l = 0; l < archive_size; ++l) {
-    cumulative_prob += (total_weight > 0.0) ? (weights[l] / total_weight)
-                                            : (1.0 / archive_size);
+    cumulative_prob += probs[l];
     if (rand_val <= cumulative_prob) {
       chosen_solution_idx = l;
       break;
@@ -114,13 +129,10 @@ static TSol ACO_construct_solution(int archive_size, double q_param,
   }
 
   for (int d = 0; d < n; ++d) {
-    double mu_val = T[chosen_solution_idx].rk[d];
-    double sigma_val =
-        ACO_calculate_std_dev(archive_size, xi_param, T, d, chosen_solution_idx);
-
-    if (sigma_val < std::numeric_limits<double>::epsilon()) {
-      sigma_val = 0.9999;
-    }
+    const double mu_val = T[chosen_solution_idx].rk[d];
+    const double sigma_val = std::max(
+        ACO_calculate_std_dev(archive_size, xi_param, T, d, chosen_solution_idx),
+        1e-3);
 
     std::normal_distribution normal_dist(mu_val, sigma_val);
     double sampled_value = normal_dist(SOLVER_RNG);
@@ -178,6 +190,8 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
   const double start_timeMH = get_time_in_seconds();
 
   int dim = solver.getProblemDimension();
+  std::vector<int> RKorder(dim);
+  std::iota(RKorder.begin(), RKorder.end(), 0);
 
   // Q-Learning parameters
   std::vector<TState> S;
@@ -274,6 +288,8 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
       }
     }
 
+    const std::vector<double> probs =
+        ACO_compute_probabilities(archive_size, q_param);
     std::vector<TSol> newSolutions;
     newSolutions.reserve(num_ants);
 
@@ -283,7 +299,7 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
       }
 
       TSol newSol =
-          ACO_construct_solution(archive_size, q_param, xi_param, T, dim);
+          ACO_construct_solution(archive_size, probs, xi_param, T, dim);
       solver.decodeSolution(newSol);
       newSolutions.push_back(newSol);
 
@@ -304,6 +320,26 @@ void ACO(const TRunData &runData, RkoSolver &solver) {
 
     if (SOLVER_SHOULD_STOP) {
       break;
+    }
+
+    // RVND on best ant of the generation before archive update (Alg. 18 line 8)
+    if (!newSolutions.empty()) {
+      const auto bestAntIt =
+          std::ranges::min_element(newSolutions, {}, &TSol::ofv);
+      RVND(*bestAntIt, solver, runData.strategy, RKorder);
+      if (bestAntIt->ofv < bestSolution.ofv) {
+        delta = std::max(delta, ComputeDelta(bestSolution.ofv, bestAntIt->ofv));
+        bestSolution = *bestAntIt;
+        bestGeneration = numGenerations;
+        improv = 1;
+        if (runData.debug > 0) {
+          std::cout
+              << "[DEBUG][MH] ACO (RVND) encontrou nova melhor solucao na geracao "
+              << numGenerations << ": ofv=" << bestSolution.ofv << std::endl;
+        }
+        UpdatePoolSolutions(bestSolution, method, runData.debug,
+                            runData.poolUpdateMethod);
+      }
     }
 
     ACO_update_archive(archive_size, T, newSolutions);

@@ -4,6 +4,7 @@
 #include "rkolib/core/qlearning.hpp"
 #include "rkolib/core/solver.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <ranges>
 
@@ -19,21 +20,26 @@ using namespace rkolib::core;
 // Method: PUX (Parametric Uniform Crossover)
 // -------------------------------------------------------------------------
 static TSol PUX(int eliteSize, int popSize, double rhoe,
-                std::vector<TSol> &Pop, const int n) {
-  int eliteParent = irandomico(0, eliteSize - 1);
-  int nonEliteParent = (randomico(0, 1) < 0.5)
-                           ? irandomico(eliteSize, popSize - 1)
-                           : irandomico(0, popSize - 1);
-
-  if (Pop[eliteParent].ofv > Pop[nonEliteParent].ofv) {
-    std::swap(Pop[eliteParent], Pop[nonEliteParent]);
+                const std::vector<TSol> &Pop, const int n) {
+  int betterIdx = irandomico(0, eliteSize - 1);
+  int otherIdx = (randomico(0, 1) < 0.5 && eliteSize < popSize)
+                     ? irandomico(eliteSize, popSize - 1)
+                     : irandomico(0, popSize - 1);
+  if (popSize > 1) {
+    while (otherIdx == betterIdx) {
+      otherIdx = irandomico(0, popSize - 1);
+    }
   }
 
-  TSol s = Pop[eliteParent];
+  if (Pop[betterIdx].ofv > Pop[otherIdx].ofv) {
+    std::swap(betterIdx, otherIdx);
+  }
+
+  TSol s = Pop[betterIdx];
 
   for (int j = 0; j < n; j++) {
     if (randomico(0, 1) >= rhoe) {
-      s.rk[j] = Pop[nonEliteParent].rk[j];
+      s.rk[j] = Pop[otherIdx].rk[j];
     }
   }
 
@@ -46,43 +52,29 @@ static TSol PUX(int eliteSize, int popSize, double rhoe,
 static void UpdatePopSize(int p, double pe, double rhoe,
                           std::vector<TSol> &Pop, std::vector<TSol> &PopInter,
                           RkoSolver &solver) {
-  int oldPsize = (int)Pop.size();
+  const auto oldPsize = static_cast<int>(Pop.size());
   if (oldPsize == p) {
     return;
   }
 
   if (oldPsize > p) {
-    PopInter = Pop;
     Pop.resize(p);
-
-    int eliteLimit = (int)(p * pe);
-    for (int i = 0; i < eliteLimit; i++) {
-      Pop[i] = PopInter[i];
-    }
-
-    int pos = (int)(pe * oldPsize);
-    for (int i = eliteLimit; i < p; i++) {
-      if (pos < oldPsize) {
-        Pop[i] = PopInter[pos++];
-      } else {
-        CreateInitialSolutions(Pop[i], solver.getProblemDimension());
-        solver.decodeSolution(Pop[i]);
-      }
-    }
     PopInter.resize(p);
     return;
   }
 
   Pop.resize(p);
   PopInter.resize(p);
+  const int oldElite =
+      std::clamp(static_cast<int>(std::lround(oldPsize * pe)), 1,
+                 std::max(1, oldPsize - 1));
 
   for (int k = oldPsize; k < p; k++) {
     if (SOLVER_SHOULD_STOP) {
       return;
     }
 
-    Pop[k] = PUX((int)(oldPsize * pe), oldPsize, rhoe, Pop,
-                 solver.getProblemDimension());
+    Pop[k] = PUX(oldElite, oldPsize, rhoe, Pop, solver.getProblemDimension());
     solver.decodeSolution(Pop[k]);
   }
 
@@ -101,8 +93,11 @@ struct BrkgaCrossoverParams {
 // -------------------------------------------------------------------------
 [[nodiscard]] static bool
 GenerateOffspring(const BrkgaCrossoverParams &params,
-                  std::vector<TSol> &PopInter, std::vector<TSol> &Pop,
-                  TSol &bestOff, RkoSolver &solver, const TRunData &runData) {
+                  std::vector<TSol> &PopInter, const std::vector<TSol> &Pop,
+                  int &bestOffIdx, RkoSolver &solver, const TRunData &runData) {
+  bestOffIdx = -1;
+  double bestOffOfv = std::numeric_limits<double>::infinity();
+
   for (int i = params.elite_count; i < params.crossover_limit; i++) {
     if (SOLVER_SHOULD_STOP) {
       if (runData.debug > 0) {
@@ -116,8 +111,9 @@ GenerateOffspring(const BrkgaCrossoverParams &params,
                       solver.getProblemDimension());
     solver.decodeSolution(PopInter[i]);
 
-    if (PopInter[i].ofv < bestOff.ofv) {
-      bestOff = PopInter[i];
+    if (PopInter[i].ofv < bestOffOfv) {
+      bestOffOfv = PopInter[i].ofv;
+      bestOffIdx = i;
     }
   }
   return true;
@@ -231,6 +227,7 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
 
   std::ranges::sort(Pop, sortByFitness);
   bestInd = Pop[0];
+  UpdatePoolSolutions(bestInd, method, runData.debug, runData.poolUpdateMethod);
 
   double lastNM_time = 0.0;
   const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
@@ -266,17 +263,18 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
     }
 
     // 1. ELITE
-    int eliteCount = (int)(p * pe);
+    const int eliteCount =
+        std::clamp(static_cast<int>(std::lround(p * pe)), 1, p - 1);
     for (int i = 0; i < eliteCount; i++) {
       PopInter[i] = Pop[i];
     }
 
     // 2. CROSSOVER
-    int mutantCount = (int)(p * pm);
-    int crossoverLimit = p - mutantCount;
+    const int mutantCount =
+        std::clamp(static_cast<int>(std::lround(p * pm)), 0, p - eliteCount);
+    const int crossoverLimit = p - mutantCount;
 
-    TSol bestOff;
-    bestOff.ofv = std::numeric_limits<double>::infinity();
+    int bestOffIdx = -1;
 
     if (const BrkgaCrossoverParams cross_params{
             .elite_count = eliteCount,
@@ -284,10 +282,15 @@ void BRKGA(const TRunData &runData, RkoSolver &solver) {
             .pop_size = p,
             .rhoe = rhoe,
         };
-        !GenerateOffspring(cross_params, PopInter, Pop, bestOff, solver,
+        !GenerateOffspring(cross_params, PopInter, Pop, bestOffIdx, solver,
                            runData) ||
         !GenerateMutants(crossoverLimit, p, PopInter, solver, runData)) {
       break;
+    }
+
+    // Intensify best offspring via RVND (Doc v3 Algorithm 13 line 11)
+    if (bestOffIdx != -1 && !SOLVER_SHOULD_STOP) {
+      RVND(PopInter[bestOffIdx], solver, runData.strategy, RKorder);
     }
 
     Pop = PopInter;

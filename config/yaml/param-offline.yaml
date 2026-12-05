@@ -5,11 +5,11 @@ BRKGA:
   - [0.65]  # rhoe
 
 SA:
-  - [1000]     # SAmax
-  - [0.99]     # alphaSA
-  - [0.01]     # betaMin
-  - [0.05]     # betaMax
-  - [1000000]  # T0
+  - [100]   # SAmax
+  - [0.97]  # alphaSA
+  - [0.01]  # betaMin
+  - [0.05]  # betaMax
+  - [1.0]   # T0 (initial relative temperature)
 
 GRASP:
   - [0.10]     # alphaGrasp
@@ -35,11 +35,11 @@ GA:
   - [0.98]   # probCros
   - [0.005]  # probMut
 
-LNS:
-  - [0.10]   # betaMin
-  - [0.30]   # betaMax
-  - [10000]  # TO
-  - [0.95]   # alphaLNS
+ALNS:
+  - [0.10]  # betaMin
+  - [0.30]  # betaMax
+  - [0.5]   # T0
+  - [0.95]  # alpha
 
 BRKGA-CS:
   - [610]    # p
@@ -53,9 +53,9 @@ DE:
   - [0.50]  # F
 
 TS:
-  - [10]    # maxNoImprovement (maxIter)
-  - [1000]  # tabuTenure
-  - [0.50]  # neighborhoodSize
+  - [1000]  # maxNoImprovement
+  - [20]    # tabuTenure
+  - [0.50]  # neighborhoodSize (nu)
   - [0.05]  # betaMin
   - [0.25]  # betaMax
 
@@ -69,3 +69,7 @@ EILS:
   - [0.10]  # betaMin
   - [0.20]  # betaMax
   - [3]     # Nmax
+
+IPR:
+  - [0.10]  # alphaBlock
+  - [0]     # typePR (0 = one-way)

@@ -13,9 +13,10 @@ using namespace rkolib::core;
 // -------------------------------------------------------------------------
 static void UpdatePopulation(int sizePop, std::vector<TSol> &Pop,
                              RkoSolver &solver) {
-  int oldPsize = (int)Pop.size();
+  const auto oldPsize = static_cast<int>(Pop.size());
 
   if (oldPsize > sizePop) {
+    std::ranges::sort(Pop, sortByFitness);
     Pop.resize(sizePop);
   } else if (oldPsize < sizePop) {
     Pop.resize(sizePop);
@@ -61,29 +62,37 @@ static void CrossAndMutatePair(TSol &child1, TSol &child2,
                                RkoSolver &solver) {
   child1 = parent1;
   child2 = parent2;
+  bool changed1 = false;
+  bool changed2 = false;
+  const int dim = solver.getProblemDimension();
 
-  if (randomico(0, 1) >= probCros) {
-    return;
-  }
-
-  int dim = solver.getProblemDimension();
-  for (int j = 0; j < dim; j++) {
-    if (randomico(0, 1) < 0.5) {
-      child1.rk[j] = parent2.rk[j];
-    }
-    if (randomico(0, 1) < 0.5) {
-      child2.rk[j] = parent1.rk[j];
-    }
-    if (randomico(0, 1) <= probMut) {
-      child1.rk[j] = randomico(0, 1);
-    }
-    if (randomico(0, 1) <= probMut) {
-      child2.rk[j] = randomico(0, 1);
+  if (randomico(0.0, 1.0) < probCros) {
+    for (int j = 0; j < dim; ++j) {
+      if (randomico(0.0, 1.0) < 0.5) {
+        std::swap(child1.rk[j], child2.rk[j]);
+        changed1 = true;
+        changed2 = true;
+      }
     }
   }
 
-  solver.decodeSolution(child1);
-  solver.decodeSolution(child2);
+  for (int j = 0; j < dim; ++j) {
+    if (randomico(0.0, 1.0) < probMut) {
+      child1.rk[j] = randomico(0.0, 1.0);
+      changed1 = true;
+    }
+    if (randomico(0.0, 1.0) < probMut) {
+      child2.rk[j] = randomico(0.0, 1.0);
+      changed2 = true;
+    }
+  }
+
+  if (changed1) {
+    solver.decodeSolution(child1);
+  }
+  if (changed2) {
+    solver.decodeSolution(child2);
+  }
 }
 
 struct GaGenerationState {
@@ -140,6 +149,23 @@ ReproduceGeneration(std::vector<TSol> &PopNew,
                        state.prob_cros, state.prob_mut, solver);
     EvaluateOffspring(PopNew[i], state, runData);
     EvaluateOffspring(PopNew[i + 1], state, runData);
+  }
+
+  if (state.size_pop % 2 == 1 && !SOLVER_SHOULD_STOP) {
+    const int last = state.size_pop - 1;
+    PopNew[last] = PopInter[last];
+    bool changed = false;
+    const int dim = solver.getProblemDimension();
+    for (int j = 0; j < dim; ++j) {
+      if (randomico(0.0, 1.0) < state.prob_mut) {
+        PopNew[last].rk[j] = randomico(0.0, 1.0);
+        changed = true;
+      }
+    }
+    if (changed) {
+      solver.decodeSolution(PopNew[last]);
+    }
+    EvaluateOffspring(PopNew[last], state, runData);
   }
   return true;
 }
@@ -298,8 +324,28 @@ void GA(const TRunData &runData, RkoSolver &solver) {
     improv = gen_state.improv;
     delta = gen_state.delta;
 
-    // replace the population with offspring
-    Pop = PopNew;
+    // RVND on best offspring of the generation (Doc v3 Algorithm 15 line 10)
+    if (!PopNew.empty() && !SOLVER_SHOULD_STOP) {
+      const auto bestOffIt = std::ranges::min_element(PopNew, {}, &TSol::ofv);
+      RVND(*bestOffIt, solver, runData.strategy, RKorder);
+      if (bestOffIt->ofv < bestInd.ofv) {
+        delta = std::max(delta, ComputeDelta(bestInd.ofv, bestOffIt->ofv));
+        bestInd = *bestOffIt;
+        bestGeneration = numGenerations;
+        improv = 1;
+        UpdatePoolSolutions(bestInd, method, runData.debug,
+                            runData.poolUpdateMethod);
+      }
+    }
+
+    // Elitism: preserve best from previous generation (Algorithm 15 line 12)
+    if (!Pop.empty() && !PopNew.empty()) {
+      const auto bestPrevIt = std::ranges::min_element(Pop, {}, &TSol::ofv);
+      const auto worstNewIt = std::ranges::max_element(PopNew, {}, &TSol::ofv);
+      if (bestPrevIt->ofv < worstNewIt->ofv) {
+        *worstNewIt = *bestPrevIt;
+      }
+    }
 
     // -----------------------------------------------------------------
     // Local Search (Nelder-Mead)
@@ -315,9 +361,8 @@ void GA(const TRunData &runData, RkoSolver &solver) {
       if (sNM.ofv < bestInd.ofv) {
         delta = std::max(delta, ComputeDelta(bestInd.ofv, sNM.ofv));
         bestInd = sNM;
-        if (!Pop.empty()) {
-          int pos1 = irandomico(0, static_cast<int>(Pop.size()) - 1);
-          Pop[pos1] = bestInd;
+        if (!PopNew.empty()) {
+          *std::ranges::max_element(PopNew, {}, &TSol::ofv) = bestInd;
         }
         bestGeneration = numGenerations;
         improv = 1;
@@ -327,6 +372,9 @@ void GA(const TRunData &runData, RkoSolver &solver) {
         UpdatePoolSolutions(bestInd, method, runData.debug, runData.poolUpdateMethod);
       }
     }
+
+    // replace the population with offspring
+    Pop = PopNew;
 
     // -----------------------------------------------------------------
     // Q-Learning Reward Phase (Post-Action)

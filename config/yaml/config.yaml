@@ -8,7 +8,7 @@ metaheuristics:
   - BRKGA-CS
   - PSO
   - GA
-  - LNS
+  - ALNS
   - GRASP
   - IPR
   - DE

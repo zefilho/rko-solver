@@ -20,26 +20,28 @@ static void AcceptNeighborhoodSolution(core::TSol &s, core::TSol &sBest,
                                        const core::TSol &sBestLine,
                                        VnsStepState &step,
                                        const rkolib::core::TRunData &runData) {
-  if (sBestLine.ofv >= s.ofv) {
-    step.k++;
-    return;
-  }
-
-  s = sBestLine;
-  if (s.ofv < sBest.ofv) {
-    step.delta = std::max(step.delta, core::ComputeDelta(sBest.ofv, s.ofv));
-    sBest = s;
+  if (sBestLine.ofv < s.ofv) {
+    s = sBestLine;
     step.k = 1;
-    step.iter_melhora = step.iter;
-    step.iter_improv = 1;
+    if (s.ofv < sBest.ofv) {
+      step.delta = std::max(step.delta, core::ComputeDelta(sBest.ofv, s.ofv));
+      sBest = s;
+      step.iter_melhora = step.iter;
+      step.iter_improv = 1;
 
-    if (runData.debug > 0) {
-      std::cout << "[DEBUG][MH] VNS encontrou nova melhor solucao na iteracao "
-                << step.iter << ": ofv=" << sBest.ofv << std::endl;
+      if (runData.debug > 0) {
+        std::cout << "[DEBUG][MH] VNS encontrou nova melhor solucao na iteracao "
+                  << step.iter << ": ofv=" << sBest.ofv << std::endl;
+      }
+
+      UpdatePoolSolutions(sBest, step.method, runData.debug,
+                          runData.poolUpdateMethod);
     }
-
-    UpdatePoolSolutions(sBestLine, step.method, runData.debug,
-                        runData.poolUpdateMethod);
+  } else {
+    if (std::abs(sBestLine.ofv - s.ofv) < 1e-12) {
+      s = sBestLine;
+    }
+    step.k++;
   }
 }
 
@@ -134,6 +136,7 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
     }
   }
   s = sBest;
+  UpdatePoolSolutions(sBest, method, runData.debug, runData.poolUpdateMethod);
 
   double lastNM_time = 0.0;
   const double tauMinNM_sec = static_cast<double>(runData.tauMinNM) * runData.MAXTIME;
@@ -177,8 +180,9 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
       step.iter++;
       step.iter_improv = 0;
 
-      // s' <- perturb the best solution in the neighborhood k
-      beta = randomico(step.k * betaMin, (step.k + 1) * betaMin);
+      // s' <- perturb the best solution in the neighborhood k (Alg. 22 line 5)
+      beta = randomico(std::min(1.0, step.k * betaMin),
+                       std::min(1.0, (step.k + 1) * betaMin));
       sLine = s;
       ShakeSolution(sLine, beta, beta, solver.getProblemDimension());
       solver.decodeSolution(sLine);
@@ -194,9 +198,14 @@ void VNS(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver) {
       if (const double deltaT_NM = currentTime - lastNM_time;
           (step.iter_improv && deltaT_NM >= tauMinNM_sec) ||
           (deltaT_NM >= tauMaxNM_sec)) {
+        const double prevOfv = s.ofv;
         NelderMeadSearch(s, solver);
         currentTime = static_cast<float>(get_time_in_seconds() - start_timeMH);
         lastNM_time = currentTime;
+
+        if (s.ofv < prevOfv) {
+          step.k = 1;
+        }
 
         if (s.ofv < sBest.ofv) {
           step.delta = std::max(step.delta, ComputeDelta(sBest.ofv, s.ofv));

@@ -116,13 +116,16 @@ static void UpdatePopulationSize(int p, double pe, double pm, double rhoe,
 
   Pop.resize(p);
 
+  const int oldElite =
+      std::clamp(static_cast<int>(std::lround(oldPsize * pe)), 1,
+                 std::max(1, oldPsize - 1));
   for (int k = oldPsize; k < p; k++) {
     if (SOLVER_SHOULD_STOP) {
       return;
     }
 
-    Pop[k] = ParametricUniformCrossover((int)(oldPsize * pe), oldPsize - 1, pm,
-                                        rhoe, Pop, solver.getProblemDimension());
+    Pop[k] = ParametricUniformCrossover(oldElite, oldPsize, pm, rhoe, Pop,
+                                        solver.getProblemDimension());
     solver.decodeSolution(Pop[k]);
   }
 
@@ -172,11 +175,12 @@ static void LP(const std::vector<std::vector<std::pair<int, double>>> &listaAres
   }
 
   int movimentos = 1;
-  std::mt19937 g(std::random_device{}());
+  int pass = 0;
 
-  while (movimentos) {
+  while (movimentos && pass < 100) {
+    ++pass;
     movimentos = 0;
-    std::ranges::shuffle(ordemVisita, g);
+    std::ranges::shuffle(ordemVisita, SOLVER_RNG);
 
     for (const int u : ordemVisita) {
       std::map<int, double> totalLabels;
@@ -197,26 +201,15 @@ static void LP(const std::vector<std::vector<std::pair<int, double>>> &listaAres
 // -------------------------------------------------------------------------
 // Method: PromisingLP
 // -------------------------------------------------------------------------
-static void PromisingLP(int p, double pe, std::vector<int> &label,
+static void PromisingLP(int p, double pe, const std::vector<int> &label,
                         std::vector<int> &promising) {
-  const auto Tpe = static_cast<int>(p * pe);
-  std::vector<int> grupos;
+  const int Tpe = std::clamp(static_cast<int>(std::lround(p * pe)), 1, p - 1);
+  std::vector<int> seen_groups;
 
-  for (int i = 0; i < Tpe; i++) {
-    if (std::ranges::find(grupos, label[i]) == grupos.end()) {
-      grupos.emplace_back(label[i]);
-    }
-  }
-
-  for (const int grupo : grupos) {
-    int numTry = 0;
-    while (numTry < Tpe * 2) {
-      numTry++;
-      const int pos = irandomico(0, Tpe - 1);
-      if (label[pos] == grupo) {
-        promising[pos] = 1;
-        break;
-      }
+  for (int i = 0; i < Tpe; ++i) {
+    if (std::ranges::find(seen_groups, label[i]) == seen_groups.end()) {
+      seen_groups.emplace_back(label[i]);
+      promising[i] = 1; // Pop[0..Tpe-1] is sorted: first occurrence is best
     }
   }
 }
@@ -226,7 +219,7 @@ static void PromisingLP(int p, double pe, std::vector<int> &label,
 // -------------------------------------------------------------------------
 static void IC(int p, double pe, const std::vector<TSol> &Pop,
                std::vector<int> &promising, const int n) {
-  int Tpe = (int)(p * pe);
+  const int Tpe = std::clamp(static_cast<int>(std::lround(p * pe)), 1, p - 1);
   std::vector<std::vector<std::pair<int, double>>> listaArestas(Tpe);
   double sigma = 0.6;
 
@@ -269,7 +262,9 @@ struct BrkgaCsSearchState {
                                           const std::vector<TSol> &Pop,
                                           RkoSolver &solver,
                                           const TRunData &runData) {
-  const auto eliteCount = static_cast<int>(params.pop_size * params.pe);
+  const int eliteCount = std::clamp(
+      static_cast<int>(std::lround(params.pop_size * params.pe)), 1,
+      params.pop_size - 1);
   const int dim = solver.getProblemDimension();
 
   for (int i = eliteCount; i < params.pop_size; i++) {
@@ -296,7 +291,9 @@ ApplyCommunityLocalSearch(std::vector<TSol> &Pop, const BrkgaCsParams &params,
                           BrkgaCsSearchState &state, std::vector<int> &RKorder,
                           RkoSolver &solver, const TRunData &runData) {
   state.no_improv_brkga = 0;
-  const auto limitElite = static_cast<int>(params.pop_size * params.pe);
+  const int limitElite = std::clamp(
+      static_cast<int>(std::lround(params.pop_size * params.pe)), 1,
+      params.pop_size - 1);
   std::vector promising(limitElite, 0);
 
   IC(params.pop_size, params.pe, Pop, promising, solver.getProblemDimension());
@@ -329,7 +326,7 @@ ApplyCommunityLocalSearch(std::vector<TSol> &Pop, const BrkgaCsParams &params,
     }
 
     const int solIndex = promisingSol[i];
-    if (i < 1) {
+    if (i < 5) {
       RVND(Pop[solIndex], solver, runData.strategy, RKorder);
     }
 
@@ -486,7 +483,9 @@ void BRKGA_CS(const TRunData &runData, RkoSolver &solver) {
       PopInter.resize(p);
     }
 
-    for (int i = 0; i < (int)(p * pe); i++) {
+    const int eliteLimit =
+        std::clamp(static_cast<int>(std::lround(p * pe)), 1, p - 1);
+    for (int i = 0; i < eliteLimit; i++) {
       PopInter[i] = Pop[i];
     }
 

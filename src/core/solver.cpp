@@ -31,7 +31,7 @@
 #include "rkolib/mh/grasp.hpp"
 #include "rkolib/mh/ils.hpp"
 #include "rkolib/mh/ipr.hpp"
-#include "rkolib/mh/lns.hpp"
+#include "rkolib/mh/alns.hpp"
 #include "rkolib/mh/multistart.hpp"
 #include "rkolib/mh/pso.hpp"
 #include "rkolib/mh/sa.hpp"
@@ -144,7 +144,7 @@ void RkoSolver::initializeRegistry() {
                          {"VNS", mh::VNS},
                          {"PSO", mh::PSO},
                          {"GA", mh::GA},
-                         {"LNS", mh::LNS},
+                         {"ALNS", mh::ALNS},
                          {"BRKGA-CS", mh::BRKGA_CS},
                          {"MultiStart", mh::MultiStart},
                          {"IPR", mh::IPR},

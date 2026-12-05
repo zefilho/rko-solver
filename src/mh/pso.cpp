@@ -1,5 +1,11 @@
 #include "rkolib/mh/pso.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <optional>
+#include <ranges>
+
 #include "rkolib/core/method.hpp"
 #include "rkolib/core/qlearning.hpp"
 #include "rkolib/core/solver.hpp"
@@ -44,13 +50,13 @@ static void UpdateParticleVelocityAndPosition(TSol &x, const TSol &pBest,
             (params.c2 * r2 *
              (static_cast<float>(gBest.rk[j]) - static_cast<float>(x.rk[j]))));
 
-    const double oldrk = x.rk[j];
-    x.rk[j] = x.rk[j] + v[j];
+    double nextRk = x.rk[j] + static_cast<double>(v[j]);
 
-    if (x.rk[j] < 0.0 || x.rk[j] >= 1.0) {
-      x.rk[j] = oldrk;
-      v[j] = 0.0f;
+    if (nextRk < 0.0 || nextRk >= 1.0) {
+      nextRk = ReflectKey(nextRk);
+      v[j] = -v[j];
     }
+    x.rk[j] = nextRk;
   }
 }
 
@@ -82,7 +88,7 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
     swarm.p_best[i] = swarm.x[i];
 
     for (int j = 0; j < dim; j++) {
-      swarm.v[i][j] = static_cast<float>(randomico(0, 1));
+      swarm.v[i][j] = static_cast<float>(randomico(-0.1, 0.1));
     }
 
     UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
@@ -97,11 +103,30 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
 // -------------------------------------------------------------------------
 [[nodiscard]] static bool EvolveParticles(PsoSwarm &swarm,
                                           const PsoParams &params,
+                                          std::vector<int> &RKorder,
                                           RkoSolver &solver,
                                           const TRunData &runData) {
   const auto currentPsize = static_cast<int>(swarm.x.size());
   bool improved = false;
   const int dim = solver.getProblemDimension();
+
+  // Pre-select ring-topology local guides before mutating p_best (Alg. 17 line 6)
+  std::vector<int> localGuideIdx(currentPsize);
+  for (int i = 0; i < currentPsize; ++i) {
+    const int prev = (i - 1 + currentPsize) % currentPsize;
+    const int next = (i + 1) % currentPsize;
+    int bestNeighbor = i;
+    if (swarm.p_best[prev].ofv < swarm.p_best[bestNeighbor].ofv) {
+      bestNeighbor = prev;
+    }
+    if (swarm.p_best[next].ofv < swarm.p_best[bestNeighbor].ofv) {
+      bestNeighbor = next;
+    }
+    localGuideIdx[i] = bestNeighbor;
+  }
+
+  int bestParticleIdx = -1;
+  double bestParticleOfv = std::numeric_limits<double>::infinity();
 
   for (int i = 0; i < currentPsize; i++) {
     if (SOLVER_SHOULD_STOP) {
@@ -112,9 +137,15 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
       return improved;
     }
 
-    UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], swarm.g_best,
+    const TSol localGuide = swarm.p_best[localGuideIdx[i]];
+    UpdateParticleVelocityAndPosition(swarm.x[i], swarm.p_best[i], localGuide,
                                       swarm.v[i], params, dim);
     solver.decodeSolution(swarm.x[i]);
+
+    if (swarm.x[i].ofv < bestParticleOfv) {
+      bestParticleOfv = swarm.x[i].ofv;
+      bestParticleIdx = i;
+    }
 
     if (swarm.x[i].ofv < swarm.p_best[i].ofv) {
       swarm.p_best[i] = swarm.x[i];
@@ -134,7 +165,68 @@ static void UpdateParticleSize(PsoSwarm &swarm, const PsoParams &params,
       }
     }
   }
+
+  // RVND on best particle of the generation (Doc v3 Algorithm 17 line 11)
+  if (bestParticleIdx != -1 && !SOLVER_SHOULD_STOP) {
+    RVND(swarm.x[bestParticleIdx], solver, runData.strategy, RKorder);
+    if (swarm.x[bestParticleIdx].ofv < swarm.p_best[bestParticleIdx].ofv) {
+      swarm.p_best[bestParticleIdx] = swarm.x[bestParticleIdx];
+    }
+    if (swarm.x[bestParticleIdx].ofv < swarm.g_best.ofv) {
+      swarm.delta = std::max(
+          swarm.delta,
+          ComputeDelta(swarm.g_best.ofv, swarm.x[bestParticleIdx].ofv));
+      swarm.g_best = swarm.x[bestParticleIdx];
+      swarm.best_generation = swarm.num_generations;
+      improved = true;
+    }
+  }
+
   return improved;
+}
+
+static void RestartStagnantParticles(PsoSwarm &swarm, RkoSolver &solver) {
+  const auto p_size = static_cast<int>(swarm.x.size());
+  if (p_size <= 0) {
+    return;
+  }
+  const int dim = solver.getProblemDimension();
+  const int num_restart =
+      std::max(1, static_cast<int>(std::lround(0.20 * p_size)));
+
+  std::vector<int> indices(p_size);
+  std::iota(indices.begin(), indices.end(), 0);
+  std::ranges::shuffle(indices, SOLVER_RNG);
+
+  for (int k = 0; k < num_restart; ++k) {
+    if (SOLVER_SHOULD_STOP) {
+      break;
+    }
+    const int idx = indices[k];
+    bool loaded_from_pool = false;
+    if (randomico(0.0, 1.0) < 0.5) {
+      std::optional<TSol> elite;
+#pragma omp critical(pool_lock)
+      {
+        if (!SOLVER_POOL.empty()) {
+          const int pool_idx =
+              irandomico(0, static_cast<int>(SOLVER_POOL.size()) - 1);
+          elite = SOLVER_POOL[pool_idx];
+        }
+      }
+      if (elite.has_value()) {
+        swarm.x[idx] = *elite;
+        loaded_from_pool = true;
+      }
+    }
+    if (!loaded_from_pool) {
+      CreateInitialSolutions(swarm.x[idx], dim);
+      solver.decodeSolution(swarm.x[idx]);
+    }
+    for (int j = 0; j < dim; ++j) {
+      swarm.v[idx][j] = static_cast<float>(randomico(-0.1, 0.1));
+    }
+  }
 }
 
 // -------------------------------------------------------------------------
@@ -231,7 +323,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     solver.decodeSolution(X[i]);
 
     for (int j = 0; j < solver.getProblemDimension(); j++) {
-      V[i][j] = (float)randomico(0, 1);
+      V[i][j] = static_cast<float>(randomico(-0.1, 0.1));
     }
 
     if (X[i].ofv < Gbest.ofv) {
@@ -254,6 +346,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
       .delta = delta,
   };
   PsoParams params{.p_size = Psize, .c1 = c1, .c2 = c2, .w = w};
+  int noImp = 0;
 
   // run the evolutionary process until stop criterion
   while (currentTime < GetEffectiveCycleTime(runData)) {
@@ -284,7 +377,7 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
     // -----------------------------------------------------------------
     // PSO Evolution Phase
     // -----------------------------------------------------------------
-    if (EvolveParticles(swarm, params, solver, runData)) {
+    if (EvolveParticles(swarm, params, RKorder, solver, runData)) {
       improv = 1;
       UpdatePoolSolutions(swarm.g_best, method, runData.debug,
                           runData.poolUpdateMethod);
@@ -307,9 +400,8 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
             std::max(swarm.delta, ComputeDelta(swarm.g_best.ofv, sNM.ofv));
         swarm.g_best = sNM;
         if (!swarm.p_best.empty()) {
-          const int chosen =
-              irandomico(0, static_cast<int>(swarm.p_best.size()) - 1);
-          swarm.p_best[chosen] = swarm.g_best;
+          *std::ranges::max_element(swarm.p_best, {}, &TSol::ofv) =
+              swarm.g_best;
         }
         swarm.best_generation = swarm.num_generations;
         improv = 1;
@@ -322,6 +414,13 @@ void PSO(const TRunData &runData, RkoSolver &solver) {
         UpdatePoolSolutions(swarm.g_best, method, runData.debug,
                             runData.poolUpdateMethod);
       }
+    }
+
+    // Anti-stagnation restart: 20% of particles after 20 gens (Alg. 17 lines 15-19)
+    noImp = improv ? 0 : (noImp + 1);
+    if (noImp >= 20 && !SOLVER_SHOULD_STOP) {
+      RestartStagnantParticles(swarm, solver);
+      noImp = 0;
     }
 
     // -----------------------------------------------------------------

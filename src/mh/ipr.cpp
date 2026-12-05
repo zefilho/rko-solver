@@ -180,6 +180,23 @@ static TSol IPRPathMixed(const TSol &atual, const TSol &guia,
   return bestPath;
 }
 
+[[nodiscard]] static bool IsDominatedBy(const TSol &candidate,
+                                        const TSol &other) {
+  if (candidate.objs.size() != other.objs.size() || candidate.objs.empty()) {
+    return false;
+  }
+  bool strictly_better = false;
+  for (size_t k = 0; k < candidate.objs.size(); ++k) {
+    if (other.objs[k] > candidate.objs[k] + 1e-9) {
+      return false;
+    }
+    if (other.objs[k] < candidate.objs[k] - 1e-9) {
+      strictly_better = true;
+    }
+  }
+  return strictly_better;
+}
+
 // -------------------------------------------------------------------------
 // Main Algorithm: IPR
 // -------------------------------------------------------------------------
@@ -210,17 +227,30 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
   int st = 0;
   int at = 0;
 
-  // Espaço de estados ordenado: alpha x typePR (3 x 6 = 18 estados)
+  // Espaço de estados lido dos YAMLs com fallback padrão (Tabela 3)
   std::vector<std::vector<double>> parameters(numPar);
-  parameters[0] = {0.05, 0.10, 0.20};
-  parameters[1] = {static_cast<double>(PRType::kOneWay),
-                   static_cast<double>(PRType::kBackForth),
-                   static_cast<double>(PRType::kMixed),
-                   static_cast<double>(PRType::kGrapr),
-                   static_cast<double>(PRType::kTruncated),
-                   static_cast<double>(PRType::kExternal)};
+  readParametersYaml(method, runData.control, parameters, numPar);
+  if (parameters[0].empty()) {
+    parameters[0] = (runData.control == 0)
+                        ? std::vector<double>{0.10}
+                        : std::vector<double>{0.05, 0.10, 0.20};
+  }
+  if (parameters[1].empty()) {
+    parameters[1] =
+        (runData.control == 0)
+            ? std::vector<double>{static_cast<double>(PRType::kOneWay)}
+            : std::vector<double>{static_cast<double>(PRType::kOneWay),
+                                  static_cast<double>(PRType::kBackForth),
+                                  static_cast<double>(PRType::kMixed),
+                                  static_cast<double>(PRType::kGrapr),
+                                  static_cast<double>(PRType::kTruncated),
+                                  static_cast<double>(PRType::kExternal)};
+  }
 
-  if (runData.control == 1) {
+  if (runData.control == 0) {
+    alphaBlock = parameters[0][0];
+    typePR = static_cast<PRType>(std::lround(parameters[1][0]));
+  } else if (runData.control == 1) {
     CreateStates(parameters, numStates, numPar, S);
     if (runData.qtableLoad == 1) {
       LoadQTable(S, method);
@@ -286,7 +316,8 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
       }
     }
 
-    const int blockSize = std::max(1, static_cast<int>(n * alphaBlock));
+    const int blockSize =
+        std::clamp(static_cast<int>(std::ceil(n * alphaBlock)), 1, n);
     const int numBlock = (n + blockSize - 1) / blockSize;
     const auto numDiff = static_cast<int>(
         IPRDifferentBlocks(atual, guia, blockSize, numBlock, n).size());
@@ -357,7 +388,15 @@ void IPR(const TRunData &runData, RkoSolver &solver) {
                     << std::endl;
         }
       }
-      UpdatePoolSolutions(bestPath, method, runData.debug, runData.poolUpdateMethod);
+      const bool better_than_both =
+          bestPath.ofv < std::min(atual.ofv, guia.ofv);
+      const bool pareto_mo_eligible =
+          (bestPath.objs.size() > 1 && runData.poolUpdateMethod > 0 &&
+           !IsDominatedBy(bestPath, atual) && !IsDominatedBy(bestPath, guia));
+      if (better_than_both || pareto_mo_eligible) {
+        UpdatePoolSolutions(bestPath, method, runData.debug,
+                            runData.poolUpdateMethod);
+      }
     }
 
     // Q-Learning: recompensa binária e atualização da Q-Table (somente se numDiff > 0)

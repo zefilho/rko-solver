@@ -5,11 +5,11 @@ BRKGA:
   - [0.60, 0.65, 0.70]  # rhoe (Parâmetro 3)
 
 SA:
-  - [300, 500, 1000]     # SAmax
-  - [0.95, 0.98, 0.99]     # alphaSA
-  - [0.03, 0.04, 0.05]     # betaMin
-  - [0.08, 0.09, 0.10]     # betaMax
-  - [1000000]  # T0
+  - [100, 200, 300]     # SAmax
+  - [0.95, 0.97, 0.99]  # alphaSA
+  - [0.01, 0.02, 0.03]  # betaMin
+  - [0.04, 0.05, 0.06]  # betaMax
+  - [0.25, 0.5, 1.0]    # T0 (initial relative temperature)
 
 GRASP:
   - [0.10, 0.15, 0.20]  # alphaGrasp
@@ -25,21 +25,21 @@ VNS:
   - [0.02, 0.04, 0.05]  # betaMin
 
 PSO:
-  - [100, 200, 300]   # PSize
-  - [1.5, 2.0, 2.5]  # c1
-  - [1.5, 2.0, 2.5]  # c2
-  - [0.5, 0.7, 0.9]  # w
+  - [100, 200, 300]     # PSize
+  - [1.95, 2.00, 2.05]  # c1
+  - [1.95, 2.00, 2.05]  # c2
+  - [0.73, 0.74, 0.75]  # w
 
 GA:
   - [200, 400, 600]    # sizePop
   - [0.90, 0.95, 0.98]   # probCros
   - [0.02, 0.03, 0.05]  # probMut
 
-LNS:
-  - [0.05, 0.10, 0.15]   # betaMin
-  - [0.15, 0.20, 0.25,0.30]   # betaMax
-  - [100, 10000]  # TO
-  - [0.95, 0.96]   # alphaLNS
+ALNS:
+  - [0.05, 0.10, 0.15]  # betaMin
+  - [0.15, 0.20, 0.25]  # betaMax
+  - [0.25, 0.5, 1.0]    # T0
+  - [0.95, 0.96]        # alpha
 
 BRKGA-CS:
   - [377, 610, 987]    # p
@@ -54,8 +54,8 @@ DE:
 
 TS:
   - [500, 1000]        # maxNoImprovement
-  - [200, 300]         # tabuTenure
-  - [0.70, 0.80, 0.90] # neighborhoodSize
+  - [10, 20]           # tabuTenure
+  - [0.70, 0.80, 0.90] # neighborhoodSize (nu)
   - [0.05]             # betaMin
   - [0.25]             # betaMax
 
@@ -69,3 +69,7 @@ EILS:
   - [0.05, 0.07, 0.10]  # betaMin
   - [0.15, 0.20, 0.25]  # betaMax
   - [3, 5, 10]          # Nmax
+
+IPR:
+  - [0.05, 0.10, 0.20]  # alphaBlock
+  - [0, 1, 2, 3, 4, 5]  # typePR (0..5: six path types)
