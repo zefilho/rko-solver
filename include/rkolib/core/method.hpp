@@ -19,8 +19,12 @@ namespace rkolib::core {
 // -----------------------------------------------------------------------------
 [[nodiscard]] bool sortByFitness(const TSol &lhs, const TSol &rhs);
 
-[[nodiscard]] double randomico(double min, double max);
-[[nodiscard]] int irandomico(int min, int max);
+[[nodiscard]] inline double randomico(double min, double max) noexcept {
+  return SOLVER_RNG.nextDouble(min, max);
+}
+[[nodiscard]] inline int irandomico(int min, int max) noexcept {
+  return SOLVER_RNG.nextInt(min, max);
+}
 [[nodiscard]] double get_time_in_seconds();
 
 [[nodiscard]] inline double ReflectKey(double v) noexcept {

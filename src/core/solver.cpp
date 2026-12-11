@@ -7,13 +7,17 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <sstream>
+#include <unordered_map>
 
 #include <CLI/CLI.hpp>
 #include <omp.h>
@@ -23,15 +27,17 @@
 #include "rkolib/core/exceptions.hpp"
 #include "rkolib/core/method.hpp"
 #include "rkolib/mh/aco.hpp"
+#include "rkolib/mh/ails2.hpp"
+#include "rkolib/mh/alns.hpp"
 #include "rkolib/mh/brkga.hpp"
 #include "rkolib/mh/brkga_cs.hpp"
 #include "rkolib/mh/de.hpp"
+#include "rkolib/mh/eda.hpp"
 #include "rkolib/mh/eils.hpp"
 #include "rkolib/mh/ga.hpp"
 #include "rkolib/mh/grasp.hpp"
 #include "rkolib/mh/ils.hpp"
 #include "rkolib/mh/ipr.hpp"
-#include "rkolib/mh/alns.hpp"
 #include "rkolib/mh/multistart.hpp"
 #include "rkolib/mh/pso.hpp"
 #include "rkolib/mh/sa.hpp"
@@ -54,6 +60,68 @@
 namespace rkolib {
 
 namespace {
+
+[[nodiscard]] std::optional<int> ParsePositiveInt(std::string_view token) {
+  int value = 0;
+  const char *begin = token.data();
+  const char *end = begin + token.size();
+  const auto [ptr, ec] = std::from_chars(begin, end, value);
+  if (ec != std::errc{} || ptr != end || value <= 0) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+[[nodiscard]] std::optional<std::pair<std::string, int>>
+ParseMetaheuristicEntry(const YAML::Node &mh_node) {
+  if (mh_node.IsScalar()) {
+    const std::string raw = mh_node.as<std::string>();
+    std::istringstream iss(raw);
+    std::string name;
+    std::string count_tok;
+    std::string extra;
+
+    if (!(iss >> name)) {
+      std::cerr << "[Warning] Entrada vazia em 'metaheuristics' no YAML.\n";
+      return std::nullopt;
+    }
+    if (!(iss >> count_tok)) {
+      return std::pair<std::string, int>{name, 1};
+    }
+    if (iss >> extra) {
+      std::cerr << "[Warning] Formato invalido em 'metaheuristics': '" << raw
+                << "' (esperado 'MH' ou 'MH N').\n";
+      return std::nullopt;
+    }
+    const auto count = ParsePositiveInt(count_tok);
+    if (!count.has_value()) {
+      std::cerr << "[Warning] Multiplicidade invalida para '" << name << "': '"
+                << count_tok << "' (esperado inteiro >= 1).\n";
+      return std::nullopt;
+    }
+    return std::pair<std::string, int>{name, *count};
+  }
+
+  if (mh_node.IsMap() && mh_node.size() == 1) {
+    const auto it = mh_node.begin();
+    if (!it->first.IsScalar() || !it->second.IsScalar()) {
+      std::cerr << "[Warning] Entrada mapa invalida em 'metaheuristics'.\n";
+      return std::nullopt;
+    }
+    const std::string name = it->first.as<std::string>();
+    const std::string count_tok = it->second.as<std::string>();
+    const auto count = ParsePositiveInt(count_tok);
+    if (!count.has_value()) {
+      std::cerr << "[Warning] Multiplicidade invalida para '" << name << "': '"
+                << count_tok << "' (esperado inteiro >= 1).\n";
+      return std::nullopt;
+    }
+    return std::pair<std::string, int>{name, *count};
+  }
+
+  std::cerr << "[Warning] Tipo YAML nao suportado em 'metaheuristics'.\n";
+  return std::nullopt;
+}
 
 [[nodiscard]] std::unique_ptr<core::IScalarizer>
 CreateScalarizerFromConfig(std::string_view method, const YAML::Node &config) {
@@ -151,7 +219,10 @@ void RkoSolver::initializeRegistry() {
                          {"DE", mh::DE},
                          {"TS", mh::TS},
                          {"ACO", mh::ACO},
-                         {"EILS", mh::EILS}};
+                         {"EILS", mh::EILS},
+                         {"EDA", mh::EDA},
+                         {"AILS-II", mh::AILS2},
+                         {"AILS2", mh::AILS2}};
 }
 
 // -------------------------------------------------------------------------
@@ -208,20 +279,46 @@ void RkoSolver::loadConfiguration(const std::string &configFile) {
 
   if (config["metaheuristics"]) {
     for (const auto &mh_node : config["metaheuristics"]) {
-      const std::string name = mh_node.as<std::string>();
+      const auto parsed = ParseMetaheuristicEntry(mh_node);
+      if (!parsed.has_value()) {
+        continue;
+      }
+      const auto &[name, count] = *parsed;
       const auto it = std::ranges::find_if(
           algorithm_registry_,
           [&name](const AlgorithmEntry &entry) { return entry.name == name; });
       if (it != algorithm_registry_.end()) {
-        activate_methods_.emplace_back(
-            static_cast<int>(std::distance(algorithm_registry_.begin(), it)));
-        num_active_methods_++;
+        const int algo_id =
+            static_cast<int>(std::distance(algorithm_registry_.begin(), it));
+        for (int c = 0; c < count; ++c) {
+          activate_methods_.emplace_back(algo_id);
+          num_active_methods_++;
+        }
       } else {
         std::cerr << "[Warning] Algoritmo desconhecido no YAML: " << name
                   << std::endl;
       }
     }
   }
+
+  if (num_active_methods_ == 0) {
+    throw core::ConfigurationException(
+        "Nenhuma meta-heuristica valida configurada em 'metaheuristics'.");
+  }
+
+  // Build per-thread copy metadata (copy_index / copy_total) for QTable I/O
+  std::unordered_map<int, int> total_by_id;
+  for (const int algo_id : activate_methods_) {
+    total_by_id[algo_id]++;
+  }
+  std::unordered_map<int, int> seen_by_id;
+  std::vector<core::ThreadCopyInfo> copy_layout;
+  copy_layout.reserve(activate_methods_.size());
+  for (const int algo_id : activate_methods_) {
+    const int copy_idx = ++seen_by_id[algo_id];
+    copy_layout.push_back({copy_idx, total_by_id[algo_id]});
+  }
+  core::SolverContext::instance().setThreadCopyLayout(std::move(copy_layout));
 
   if (auto settings = config["execution_settings"]) {
     config_.run_data.MAXRUNS = settings["max_runs"].as<int>(1);

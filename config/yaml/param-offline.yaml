@@ -73,3 +73,14 @@ EILS:
 IPR:
   - [0.10]  # alphaBlock
   - [0]     # typePR (0 = one-way)
+
+EDA:
+  - [40]    # p (population size)
+  - [0.35]  # cut (fraction of positions resampled)
+  - [0.20]  # alpha (learning rate of the histogram)
+  - [0.10]  # eps (smoothing / exploration)
+
+AILS-II:
+  - [0.15]  # dBeta (target broken-adjacency distance)
+  - [0.15]  # eta (acceptance threshold factor)
+  - [15]    # gamma (window / adaptation length)

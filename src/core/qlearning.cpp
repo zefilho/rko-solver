@@ -27,6 +27,17 @@ namespace {
   return out_dir.empty() ? filename : (out_dir / filename);
 }
 
+[[nodiscard]] fs::path BuildQTablePathForCopy(std::string_view method,
+                                              int copy_index, int copy_total,
+                                              const fs::path &out_dir) {
+  if (copy_total <= 1) {
+    return BuildQTablePath(method, out_dir);
+  }
+  const fs::path filename =
+      std::format("QTable_{}_{}.txt", method, copy_index);
+  return out_dir.empty() ? filename : (out_dir / filename);
+}
+
 [[nodiscard]] bool ParseActionQPair(std::string_view token, int expected_target,
                                     double &q_val) {
   const size_t colon_pos = token.find(':');
@@ -176,7 +187,10 @@ bool SaveQTable(const std::vector<TState> &S, int st, std::string_view method,
         fs::create_directories(out_dir);
       }
 
-      const fs::path filepath = BuildQTablePath(method, out_dir);
+      const auto copy_info =
+          SolverContext::instance().getCurrentThreadCopyInfo();
+      const fs::path filepath = BuildQTablePathForCopy(
+          method, copy_info.copy_index, copy_info.copy_total, out_dir);
       std::ofstream out(filepath, std::ios::trunc);
       if (out.is_open()) {
         out << std::setprecision(10);
@@ -267,7 +281,14 @@ bool LoadQTable(std::vector<TState> &S, std::string_view method,
   bool loaded = false;
 #pragma omp critical(qtable_io_lock)
   {
-    const fs::path filepath = BuildQTablePath(method, out_dir);
+    const auto copy_info =
+        SolverContext::instance().getCurrentThreadCopyInfo();
+    fs::path filepath = BuildQTablePathForCopy(
+        method, copy_info.copy_index, copy_info.copy_total, out_dir);
+    if (copy_info.copy_total > 1 && !fs::exists(filepath)) {
+      // Fallback to shared base QTable_<MH>.txt if per-copy file does not exist yet
+      filepath = BuildQTablePath(method, out_dir);
+    }
     std::ifstream in(filepath);
     if (in.is_open()) {
       std::string tag;

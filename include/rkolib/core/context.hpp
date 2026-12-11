@@ -16,6 +16,7 @@
 
 #include "rkolib/core/data.hpp"
 #include "rkolib/core/exceptions.hpp"
+#include "rkolib/core/rng.hpp"
 #include "rkolib/core/scalarizer.hpp" // Para IScalarizer
 
 namespace rkolib::core {
@@ -25,7 +26,13 @@ namespace rkolib::core {
  * entre threads OpenMP que sorteiam chaves aleatórias simultaneamente.
  */
 struct alignas(64) PaddedRng {
-  std::mt19937 engine;
+  Xoshiro256pp engine;
+};
+static_assert(sizeof(PaddedRng) == 64);
+
+struct ThreadCopyInfo {
+  int copy_index = 1; // 1-based copy index for this MH (1..copy_total)
+  int copy_total = 1; // Total copies of this MH active in the run
 };
 
 /**
@@ -50,7 +57,7 @@ public:
   // SHARED STATE ACCESSORS
   // -------------------------------------------------------------------------
 
-  std::mt19937 &getRng() {
+  Xoshiro256pp &getRng() {
     if (const int thread_id = omp_get_thread_num();
         thread_id >= 0 && thread_id < static_cast<int>(rngs_.size())) {
       return rngs_[thread_id].engine;
@@ -68,8 +75,10 @@ public:
     }
 
     for (int i = 0; i < max_threads; ++i) {
-      // Multiplicador primo afasta as sequências de Mersenne Twister entre MHs
-      rngs_[i].engine.seed(baseSeed + static_cast<unsigned int>(i * 104729));
+      // Doc v3b Sec. 3.1: seed_run + 1 + thread_id expanded by SplitMix64
+      const uint64_t thread_seed =
+          static_cast<uint64_t>(baseSeed) + 1ULL + static_cast<uint64_t>(i);
+      rngs_[i].engine.seed(thread_seed);
     }
   }
 
@@ -186,6 +195,18 @@ public:
     sortPool();
   }
 
+  void setThreadCopyLayout(std::vector<ThreadCopyInfo> layout) {
+    threadCopyLayout_ = std::move(layout);
+  }
+
+  [[nodiscard]] ThreadCopyInfo getCurrentThreadCopyInfo() const noexcept {
+    const int tid = omp_get_thread_num();
+    if (tid >= 0 && tid < static_cast<int>(threadCopyLayout_.size())) {
+      return threadCopyLayout_[static_cast<size_t>(tid)];
+    }
+    return {};
+  }
+
   [[nodiscard]] TSol getBestSolution() const {
     if (pool_.empty()) {
       throw PoolException("Elite solution pool is empty.");
@@ -206,6 +227,7 @@ private:
   std::atomic<bool> poolFull_{false};
   size_t poolTargetCapacity_ = 0;
   std::vector<TSol> pool_;
+  std::vector<ThreadCopyInfo> threadCopyLayout_;
   double runStartTime_ = 0.0;
 };
 

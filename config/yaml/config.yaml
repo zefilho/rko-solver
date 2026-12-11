@@ -1,5 +1,9 @@
 # Configuração de Meta-heurísticas para RKO
-# Cada meta-heurística listada será executada em uma thread separada
+# Cada entrada executa em uma thread OpenMP independente (com seed própria).
+# Múltiplas cópias independentes da mesma MH são aceitas via:
+#   - EILS 3     (sintaxe compacta: 3 threads independentes de EILS)
+#   - EDA: 2     (sintaxe mapa YAML: 2 threads independentes de EDA)
+#   ou repetindo o nome da MH em linhas separadas.
 metaheuristics:
   - SA
   - ILS
@@ -15,6 +19,8 @@ metaheuristics:
   - TS
   - ACO
   - EILS
+  - EDA
+  - AILS-II
 
 # Configurações Gerais de Execução
 execution_settings:
@@ -35,7 +41,7 @@ search_parameters:
 
 # Se o problema carregado for multi-objetivo, qual técnica usar?
 # Opções: "Tchebycheff", "WeightedSum", "Gini_Coefficient", "Lexicographic_MinMax"
-scalarization: "Gini_Coefficient"
+scalarization: "Tchebycheff"
 
 # Fator de decaimento para Lexicographic_MinMax (padrão 0.05)
 # lexicographic_decay: 0.05

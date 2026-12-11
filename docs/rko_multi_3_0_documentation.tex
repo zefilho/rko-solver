@@ -1,0 +1,1398 @@
+% =============================================================================
+% RKO-Multi-3.0 (rko-solver, C++20)
+% Description of the Framework, Multi-Objective Architecture, and Metaheuristics
+% Compatible with pdflatex / xelatex / Overleaf (standard TeX Live)
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+
+% Mathematics
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+
+% Algorithms (ruled academic style matching RKO_documentation_v3)
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% Tables and Lists
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+
+% Colors, TikZ Architecture Diagram, and Code Listings
+\usepackage[dvipsnames]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage{listings}
+
+% Hyperlinks and Cross-References
+\usepackage[colorlinks=true,
+            linkcolor=NavyBlue,
+            citecolor=ForestGreen,
+            urlcolor=RoyalBlue]{hyperref}
+
+% Institutional palette
+\definecolor{rkoBlue}{RGB}{20,65,125}
+\definecolor{rkoLightBlue}{RGB}{240,246,252}
+\definecolor{rkoGreen}{RGB}{25,110,65}
+\definecolor{rkoLightGreen}{RGB}{241,249,244}
+\definecolor{rkoAmber}{RGB}{165,95,15}
+\definecolor{rkoLightAmber}{RGB}{254,248,236}
+\definecolor{rkoGray}{RGB}{247,248,250}
+\definecolor{rkoBorder}{RGB}{190,205,225}
+\definecolor{codeKeyword}{RGB}{0,70,160}
+\definecolor{codeComment}{RGB}{75,125,75}
+\definecolor{codeString}{RGB}{165,45,45}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{rkoGray},
+  frame=single,
+  rulecolor=\color{rkoBorder},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=7pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  showstringspaces=false,
+  tabsize=2,
+  keywordstyle=\color{codeKeyword}\bfseries,
+  commentstyle=\color{codeComment}\itshape,
+  stringstyle=\color{codeString},
+  captionpos=b
+}
+
+% Algorithmic helper macros
+\algrenewcommand\algorithmicrequire{\textbf{Input:}}
+\algrenewcommand\algorithmicensure{\textbf{Output:}}
+\newcommand{\AlgComment}[1]{\hfill$\triangleright$~\textit{#1}}
+
+% =============================================================================
+\title{%
+  \vspace{-0.8cm}
+  {\LARGE\bfseries The Random-Key Optimizer Multi-Objective (RKO-Multi-3.0)}\\[0.30cm]
+  {\large Description of the framework, multi-objective engine, and its metaheuristics}\\[0.15cm]
+  {\normalsize (C++20 / OpenMP dynamic-plugin architecture with Q-Learning parameter control)}
+}
+\author{%
+  Jos\'e Lopes\\
+  {\small \texttt{rko-solver} Project --- Multi-Objective Extension of RKO v3~\cite{chaves2025rko}}
+}
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+The Random-Key Optimizer Multi-Objective (\textbf{RKO-Multi-3.0}, implemented in the C++20 \texttt{rko-solver} codebase) is a general-purpose framework for single- and multi-objective combinatorial optimization in which every candidate solution is represented as a vector of random keys in the unit hypercube $[0,1)^n$ and a problem-specific decoder maps each vector to a feasible solution and its objective vector $\mathbf{f}(\chi) \in \mathbb{R}^M$. Because all search operators act solely on the continuous key space, the metaheuristics are completely problem independent: to solve a new problem, the user implements a single dynamic plugin (\texttt{IProblem} compiled to \texttt{.so}/\texttt{.dll}) without modifying or recompiling the solver core. This document describes RKO-Multi-3.0 in full: the random-key encoding and multi-objective evaluation engine (dynamic Ideal/Nadir tracking, anti-drift atomic rescalarization, and four scalarizers), the parallel C++20/OpenMP architecture with cache-aligned RNGs and shortened cycles, the lock-free-filtered cooperative elite pool with three diversity/Pareto policies (Cosine Similarity, NSGA-II, and Spatial Frontier Memory), the shared operators (\texttt{ReflectKey}, five-move \texttt{Shaking}, \texttt{Blending}, four-neighborhood \texttt{RVND} with \texttt{ChaosLS}, and pool-coupled \texttt{Nelder-Mead}), the standardized online parameter control by Q-Learning, and the adaptation of all fifteen metaheuristics to the random-key search space with formal pseudocode. The framework builds upon the RKO methodology of Chaves et al.~\cite{chaves2025rko} and aligns completely with the RKO v3 specification.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =============================================================================
+\section{Introduction}
+\label{sec:intro}
+% =============================================================================
+
+An instance of a combinatorial optimization problem is defined by a finite ground set $E = \{1, \dots, n\}$, a set of feasible solutions $\mathcal{F} \subseteq 2^E$, and an objective mapping $\mathbf{f}: \mathcal{F} \to \mathbb{R}^M$, where $M \ge 1$ is the number of objectives. Under the canonical minimization convention, for $M = 1$ we seek $S^* \in \mathcal{F}$ such that $f(S^*) \le f(S)$ for all $S \in \mathcal{F}$. For multi-objective problems ($M \ge 2$), objectives generally conflict and no single solution minimizes all components simultaneously; we seek a well-distributed approximation of the Pareto-optimal front, together with high-quality compromise solutions defined by a scalarizing function $F: \mathbb{R}^M \to \mathbb{R}$.
+
+A \emph{random key} is a real number in $[0,1)$. A vector of $n$ random keys $\chi = (\chi_1, \dots, \chi_n) \in [0,1)^n$ is a point of the $n$-dimensional unit hypercube. A \emph{decoder} $D$ is a deterministic function that maps $\chi$ to a feasible solution $D(\chi) \in \mathcal{F}$ and evaluates its raw objective vector $\mathbf{f}(\chi) = \mathbf{f}(D(\chi)) \in \mathbb{R}^M$. In RKO-Multi-3.0, a scalarization layer maps $\mathbf{f}(\chi)$ to a scalar objective function value $\operatorname{ofv}(\chi) \in \mathbb{R}$ (with $\operatorname{ofv}(\chi) = f_0(\chi)$ when $M = 1$). Throughout this document, we write $f(\chi)$ for the scalar fitness $\operatorname{ofv}(\chi)$ used by search operators and $\mathbf{f}(\chi) = (f_0(\chi), \dots, f_{M-1}(\chi))$ when referring explicitly to the multi-objective vector.
+
+The random-key representation was introduced by Bean~\cite{bean1994} and popularized by the biased random-key genetic algorithm (BRKGA)~\cite{goncalves2011brkga}. It offers three decisive advantages:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Feasibility:} every vector in $[0,1)^n$ decodes to a feasible solution, eliminating problem-specific repair operators inside the metaheuristics;
+  \item \textbf{Simple universal operators:} crossover, mutation, perturbation, local search, and simplex search operate directly on real numbers in $[0,1)$ and are identical across all problems;
+  \item \textbf{Problem independence:} all metaheuristics are implemented once in the solver core; all domain knowledge resides exclusively inside the decoder plugin.
+\end{itemize}
+
+The Random-Key Optimizer (RKO)~\cite{chaves2025rko} extends this paradigm from genetic algorithms to a cooperative portfolio of metaheuristics running in parallel and exchanging elite solutions through a shared pool. RKO-Multi-3.0 provides fifteen metaheuristics organized into three families:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Population-based} & \textbf{Trajectory-based} & \textbf{Elite-pool / Baseline} \\
+\midrule
+BRKGA, BRKGA-CS & SA, ILS, E-ILS & IPR (implicit path-relinking) \\
+GA, DE & VNS, GRASP & MultiStart (baseline) \\
+PSO, ACO ($\text{ACO}_{\mathbb{R}}$) & ALNS, TS & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{What is new in RKO-Multi-3.0}
+\label{sec:whats_new}
+
+With respect to the original RKO~\cite{chaves2025rko}, RKO-Multi-3.0 incorporates all algorithmic upgrades of \textbf{RKO v3} alongside a modern \textbf{C++20 multi-objective dynamic-plugin architecture}:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Seven additional/upgraded metaheuristics:} \texttt{BRKGA-CS}, \texttt{DE}, continuous \texttt{ACO} ($\text{ACO}_{\mathbb{R}}$), adaptive \texttt{TS} (5 moves and per-key tabu tenure), \texttt{E-ILS}, \texttt{IPR}, and \texttt{ALNS} (Adaptive Large Neighborhood Search, which replaces legacy \texttt{LNS}), plus relative-temperature \texttt{SA};
+  \item \textbf{Multi-objective evaluation core:} dynamic tracking of Ideal ($\mathbf{z}^*$) and Nadir ($\mathbf{z}^{\text{nad}}$) reference points with penalty-contamination filtering, atomic anti-drift pool rescalarization, and four built-in scalarizers (\texttt{Tchebycheff}, \texttt{WeightedSum}, \texttt{Gini\_Coefficient}, and \texttt{Lexicographic\_MinMax});
+  \item \textbf{Lock-free-filtered multi-policy elite pool:} atomic pre-filtering (\texttt{worst\_pool\_ofv}) before entering \texttt{pool\_lock}, full-pool cosine-similarity replacement for single-objective runs, and two dedicated multi-objective Pareto policies: NSGA-II non-dominated sorting with crowding distance (\texttt{method = 1}) and Spatial Frontier Memory with niche geometry (\texttt{method = 2});
+  \item \textbf{Controlled information exchange and shortened cycles:} metaheuristics do not poll the pool at every iteration; pool reading is governed by a deterministic time-bounded Nelder-Mead trigger ($\tau_{\min}, \tau_{\max}$), while shortened final cycles $T_c = \min\{r T_{\max}, T_{\max} - \text{elapsed}\}$ and a global \texttt{steady\_clock} deadline enforce exact time budgets;
+  \item \textbf{Enhanced shared operators:} boundary reflection via \texttt{ReflectKey}, a fifth shaking move (\emph{block reversal} on sorted keys), \texttt{Blending} with $\mu = 0.01$, linear-cost \texttt{SwapLS} ($20n$ pairs), a fourth local-search neighborhood driven by chaos theory (\texttt{ChaosLS}), and a 20-exploration cap on \texttt{RVND};
+  \item \textbf{Standardized Q-Learning v3:} adjacent single-parameter transitions (\texttt{stride} topology), universal binary reward $R \in \{0, 1\}$, bounded relative-improvement $\varepsilon$-decay with floor $\varepsilon_{\min} = 0.1$, \texttt{double} cycle time, and conditional Q-Table persistence (\texttt{qtable\_load}/\texttt{qtable\_save}) with $10^{-9}$ grid validation;
+  \item \textbf{C++20 HPC plugin architecture:} complete decoupling of the solver binary (\texttt{rkosolver}) from problem plugins (\texttt{.so}/\texttt{.dll}), cache-line-aligned \texttt{PaddedRng} (eliminating false sharing across OpenMP threads), YAML configuration, reproducible \texttt{--seed} support, and named critical sections.
+\end{itemize}
+
+% =============================================================================
+\section{Encoding, Decoding, and Multi-Objective Evaluation}
+\label{sec:encoding}
+% =============================================================================
+
+Each solution in RKO-Multi-3.0 is stored in a \texttt{TSol} structure containing:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{rk} $\in [0,1)^n$: the vector of $n$ continuous random keys;
+  \item \texttt{objs} $\in \mathbb{R}^M$: the raw objective values evaluated by the problem plugin;
+  \item \texttt{ofv} $\in \mathbb{R}$: the scalar fitness value used for comparisons by the metaheuristics;
+  \item \texttt{best\_time} $\in \mathbb{R}_{\ge 0}$ and \texttt{nameMH}: discovery timestamp relative to the run start and author metaheuristic identifier.
+\end{itemize}
+
+\subsection{Dynamic Plugin Decoupling (\texttt{IProblem})}
+\label{sec:plugins}
+
+The solver core is compiled once into \texttt{build/bin/rkosolver}. Any optimization problem is implemented independently as a C++20 class inheriting from \texttt{rkolib::core::IProblem} and exported via \texttt{REGISTER\_RKO\_PROBLEM(ClassName)} into a shared library (\texttt{.so}/\texttt{.dll}). The interface requires four methods:
+\begin{enumerate}[leftmargin=*]
+  \item \texttt{load(filename)}: loads instance data;
+  \item \texttt{decode(TSol\& sol) const}: deterministically maps \texttt{sol.rk} to a feasible solution and writes \texttt{sol.objs} (must be thread-safe and \texttt{const});
+  \item \texttt{getDimension() const}: returns $n$;
+  \item \texttt{getNumObjectives() const}: returns $M \ge 1$.
+\end{enumerate}
+
+All problems follow the \textbf{canonical minimization convention}: any objective $g_k(S)$ to be maximized is negated in \texttt{decode} so that $f_k(S) = -g_k(S)$ is minimized.
+
+\subsection{Dynamic Ideal/Nadir Tracking and Anti-Drift Rescalarization}
+\label{sec:ideal_nadir}
+
+When $M = 1$, \texttt{decodeSolution} sets $\operatorname{ofv}(\chi) = f_0(\chi)$ directly. When $M \ge 2$, the objective vector $\mathbf{f}(\chi) \in \mathbb{R}^M$ is converted into $\operatorname{ofv}(\chi)$ by an \texttt{IScalarizer} parameterized by weights $\mathbf{w} = (w_0, \dots, w_{M-1})$, the Ideal point $\mathbf{z}^*$, and the Nadir point $\mathbf{z}^{\text{nad}}$.
+
+Because the true Pareto front is unknown \emph{a priori}, $\mathbf{z}^*$ and $\mathbf{z}^{\text{nad}}$ evolve dynamically during the search (unless fixed in YAML via \texttt{fixed\_ideal\_point}/\texttt{fixed\_nadir\_point}). RKO-Multi-3.0 prevents three classical multi-objective pathologies:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{First-solution degeneracy ($\mathbf{z}^* = \mathbf{z}^{\text{nad}}$):} A naive tracker would collapse the normalization range on the first evaluation, making $\operatorname{ofv} = 0$ unbeatable. Whenever $z^{\text{nad}}_k \le z^*_k + 10^{-7}$, the solver enforces a minimum span:
+  \begin{equation}
+    z^{\text{nad}}_k \leftarrow z^*_k + \max\!\big(1.0,\; 0.1\,|z^*_k|\big).
+    \label{eq:nadir_margin}
+  \end{equation}
+  Furthermore, \texttt{CreatePool} executes in \textbf{two passes}: Pass~1 decodes all initial pool solutions to consolidate $\mathbf{z}^*$ and $\mathbf{z}^{\text{nad}}$, and Pass~2 rescalarizes every solution under the consolidated bounds.
+  \item \textbf{Nadir contamination by penalized infeasible solutions:} During warm-up, objective values $f_k \ge 10^{12}$ are excluded from Nadir updates. Once the pool is initialized, $\mathbf{z}^{\text{nad}}$ is derived exclusively from elite pool members with exponential smoothing:
+  \begin{equation}
+    z^{\text{nad}}_k \leftarrow 0.8\, z^{\text{nad}}_k + 0.2\, \max_{\mathbf{s} \in \text{Pool}} f_k(\mathbf{s})
+    \quad \text{whenever } \frac{|z^{\text{nad}}_{\text{pool},k} - z^{\text{nad}}_k|}{|z^{\text{nad}}_k - z^*_k|} > 0.005.
+    \label{eq:nadir_smooth}
+  \end{equation}
+  \item \textbf{Anti-drift atomic rescalarization:} Whenever $\mathbf{z}^*$ or $\mathbf{z}^{\text{nad}}$ changes, \texttt{rescalarizePool} recomputes $\operatorname{ofv}$ for every solution in the elite pool and for the current run incumbent under the updated bounds and re-sorts the pool, preventing obsolete fitness values from dominating newer solutions.
+\end{enumerate}
+
+\subsection{The Four Multi-Objective Scalarizers}
+\label{sec:scalarizers}
+
+For each objective $k \in \{0, \dots, M-1\}$, define the span $\Delta_k = \max(10^{-9},\, z^{\text{nad}}_k - z^*_k)$, the non-negative normalized regret $\hat{d}_k(\chi)$, and the weighted regret $d_k(\chi)$:
+\begin{equation}
+  \hat{d}_k(\chi) = \max\!\left(0,\; \frac{f_k(\chi) - z^*_k}{\Delta_k}\right),
+  \qquad
+  d_k(\chi) = w_k \, \hat{d}_k(\chi),
+  \label{eq:regret}
+\end{equation}
+where $w_k$ is taken from \texttt{default\_weights} (or $w_k = 1/M$ if omitted). RKO-Multi-3.0 provides four scalarizers:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Normalized Augmented Weighted Tchebycheff (\texttt{"Tchebycheff"})~\cite{miettinen1999}:} reaches both convex and non-convex Pareto regions while avoiding weakly efficient solutions via $\rho = 10^{-4}$:
+  \begin{equation}
+    F_{\text{Tcheb}}(\chi) = \max_{0 \le k < M} \left\{ w_k \frac{|f_k(\chi) - z^*_k|}{\Delta_k} \right\}
+    + 10^{-4} \sum_{k=0}^{M-1} \frac{|f_k(\chi) - z^*_k|}{\Delta_k}.
+    \label{eq:tcheb}
+  \end{equation}
+  \item \textbf{Direct Weighted Sum (\texttt{"WeightedSum"}):} linear combination of raw objectives without reference-point dependence:
+  \begin{equation}
+    F_{\text{WS}}(\chi) = \sum_{k=0}^{M-1} w_k \, f_k(\chi).
+    \label{eq:ws}
+  \end{equation}
+  \item \textbf{Normalized Gini Efficiency--Equity Scalarizer (\texttt{"Gini\_Coefficient"}):} adapts Sen's welfare function to minimization by combining average weighted regret $\bar{d} = \frac{1}{M}\sum_{k=0}^{M-1} d_k(\chi)$ with the Gini dispersion index $G(\mathbf{d})$:
+  \begin{equation}
+    F_{\text{Gini}}(\chi) = \bar{d}\cdot\big(1 + G(\mathbf{d})\big)
+    = \frac{1}{M}\sum_{i=0}^{M-1} d_i(\chi)
+    + \frac{1}{2 M^2} \sum_{i=0}^{M-1}\sum_{j=0}^{M-1} \big|d_i(\chi) - d_j(\chi)\big|.
+    \label{eq:gini}
+  \end{equation}
+  The cancellation of $\bar{d}$ eliminates $0/0$ singularities near $\mathbf{z}^*$, preserves strict Pareto monotonicity, and penalizes imbalanced compromises.
+  \item \textbf{Smoothed Lexicographic Min-Max (\texttt{"Lexicographic\_MinMax"}):} sorts the weighted regrets in non-increasing order $d_{(0)} \ge d_{(1)} \ge \dots \ge d_{(M-1)}$ and applies geometric decay $\gamma = \texttt{lexicographic\_decay} \in (0,1)$ (default $\gamma = 0.05$) with a Pareto regularization tail:
+  \begin{equation}
+    F_{\text{Lex}}(\chi) = \sum_{r=0}^{M-1} \gamma^{r} \, d_{(r)}(\chi)
+    + \frac{10^{-6}}{M} \sum_{r=1}^{M-1} d_{(r)}(\chi).
+    \label{eq:lex}
+  \end{equation}
+\end{enumerate}
+
+% =============================================================================
+\section{The RKO-Multi-3.0 Framework}
+\label{sec:framework}
+% =============================================================================
+
+\subsection{Parallel C++20 / OpenMP Architecture}
+\label{sec:parallel}
+
+In RKO-Multi-3.0, all configured metaheuristics execute concurrently in a shared-memory OpenMP parallel region, with one dedicated thread per active metaheuristic (plus an optional monitoring role for reference-point synchronization and convergence logging). Shared state is encapsulated in a \texttt{SolverContext} object bundling immutable configuration (\texttt{SolverConfig}) and synchronized runtime state (\texttt{SolverState}).
+
+To guarantee thread safety and high throughput on multi-core CPUs:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Zero false sharing (\texttt{PaddedRng}):} each OpenMP thread owns a Mersenne Twister engine (\texttt{std::mt19937\_64}) padded to 64-byte cache-line alignment (\texttt{alignas(64)}) and seeded deterministically from the base seed and thread ID;
+  \item \textbf{Fine-grained named critical sections:} contention is isolated into four disjoint locks: \texttt{pool\_lock} (elite pool reads/writes), \texttt{best\_sol\_lock} (global incumbent updates), \texttt{ref\_points\_lock} (Ideal/Nadir updates), and \texttt{qtable\_io} (Q-Table persistence).
+\end{itemize}
+
+Figure~\ref{fig:architecture} illustrates the end-to-end architecture of RKO-Multi-3.0.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw=rkoBlue!80!black, fill=rkoLightBlue, rounded corners=3pt, align=center, inner sep=5pt, thick},
+  mhbox/.style={draw=rkoBlue!70!black, fill=white, rounded corners=2pt, align=center, inner sep=4pt, minimum width=2.0cm},
+  poolbox/.style={draw=rkoGreen!80!black, fill=rkoLightGreen, rounded corners=3pt, align=center, inner sep=6pt, thick},
+  plugbox/.style={draw=rkoAmber!85!black, fill=rkoLightAmber, rounded corners=3pt, align=center, inner sep=6pt, thick},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=rkoBlue!80!black},
+  darr/.style={-{Stealth[length=2.2mm]}, thick, dashed, draw=rkoGreen!75!black}
+]
+
+% Plugin layer (bottom)
+\node[plugbox, minimum width=12.6cm] (plugin) at (0, -3.5) {%
+  \textbf{Dynamic Problem Plugin (\texttt{IProblem} --- \texttt{.so}/\texttt{.dll})}\\[2pt]
+  \texttt{decode($\chi \in [0,1)^n$) $\to$ $\mathbf{f}(\chi) \in \mathbb{R}^M$} \;|\;
+  Dynamic Ideal $\mathbf{z}^*$ / Nadir $\mathbf{z}^{\text{nad}}$ \;|\;
+  Scalarizer (\texttt{Tchebycheff} / \texttt{WS} / \texttt{Gini} / \texttt{Lex})
+};
+
+% Shared operators layer
+\node[box, minimum width=12.6cm] (shared) at (0, -1.7) {%
+  \textbf{Shared Random-Key Operators (\texttt{src/core/method.cpp})}\\[2pt]
+  \texttt{ReflectKey} \;$\cdot$\; \texttt{Shaking} (5 moves) \;$\cdot$\; \texttt{Blending} ($\mu=0.01$) \;$\cdot$\;
+  \texttt{RVND} (\texttt{Swap}, \texttt{Mirror}, \texttt{Farey}, \texttt{Chaos}) \;$\cdot$\; \texttt{Nelder-Mead}
+};
+
+% Metaheuristic threads
+\node[mhbox] (mh1) at (-4.8, 0.3) {\textbf{Thread 1}\\BRKGA / CS\\{\scriptsize QL + \texttt{PaddedRng}}};
+\node[mhbox] (mh2) at (-2.4, 0.3) {\textbf{Thread 2}\\SA / ALNS / TS\\{\scriptsize QL + \texttt{PaddedRng}}};
+\node[mhbox] (mh3) at (0.0, 0.3) {\textbf{Thread $k$}\\DE / PSO / ACO\\{\scriptsize QL + \texttt{PaddedRng}}};
+\node[mhbox] (mh4) at (2.4, 0.3) {\textbf{Thread $k'$}\\ILS / E-ILS / VNS\\{\scriptsize QL + \texttt{PaddedRng}}};
+\node[mhbox] (mh5) at (4.8, 0.3) {\textbf{Thread $p$}\\GRASP / IPR / MS\\{\scriptsize QL + \texttt{PaddedRng}}};
+
+% Elite pool (top)
+\node[poolbox, minimum width=12.6cm] (pool) at (0, 2.3) {%
+  \textbf{Cooperative Elite Pool (\texttt{SOLVER\_POOL} + Lock-Free Atomic Pre-Filter)}\\[2pt]
+  Method 0: Full-Pool Cosine Diversity ($M=1$) \;|\;
+  Method 1: NSGA-II Pareto + Crowding ($M \ge 2$) \;|\;
+  Method 2: Spatial Niche Geometry ($M \ge 2$)
+};
+
+% Arrows
+\foreach \m in {mh1, mh2, mh3, mh4, mh5} {
+  \draw[arr] (\m.south) -- (\m.south |- shared.north);
+  \draw[arr] (\m.north) -- (\m.north |- pool.south);
+}
+\draw[darr] ($(pool.south)+(-3.5,0)$) to[bend right=12] node[left, font=\scriptsize, color=rkoGreen!80!black] {Controlled NM ($\tau_{\min}, \tau_{\max}$)} ($(mh1.north)+(0.5,0)$);
+\draw[darr] ($(pool.south)+(3.5,0)$) to[bend left=12] node[right, font=\scriptsize, color=rkoGreen!80!black] {Elite pairs (IPR / ALNS)} ($(mh5.north)+(-0.5,0)$);
+\draw[arr] (shared.south) -- (plugin.north);
+\draw[darr] (plugin.east) -- ++(0.45,0) |- node[pos=0.25, right, font=\scriptsize, align=left, color=rkoGreen!80!black] {Anti-drift\\rescalarize} (pool.east);
+
+\end{tikzpicture}
+\caption{Architecture of RKO-Multi-3.0. Each metaheuristic runs in its own OpenMP thread with an isolated \texttt{PaddedRng}, calls the shared random-key operators and the dynamic \texttt{IProblem} plugin, submits improving solutions to the cooperative elite pool, and reads from the pool only through controlled Nelder-Mead exchange (or pool-based operators such as IPR and ALNS).}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Cycles and Stopping Criterion}
+\label{sec:cycles}
+
+A run of RKO-Multi-3.0 has a wall-clock time limit $T_{\max}$ (in seconds), enforced via a monotonic \texttt{std::chrono::steady\_clock} global deadline (\texttt{SOLVER\_SHOULD\_STOP}) and an optional target objective value $f_{\text{target}}$. Instead of running each metaheuristic continuously for $T_{\max}$, execution is divided into \emph{cycles} controlled by the restart fraction $r \in (0, 1]$ (\texttt{restart\_threshold}). The budget of each cycle is shortened automatically near the end of the run:
+\begin{equation}
+  T_c = \min\!\big\{r\, T_{\max},\; T_{\max} - t_{\text{elapsed}}\big\}.
+  \label{eq:cycle_budget}
+\end{equation}
+If $T_c \le 0$ or the global stop flag is set, the thread exits immediately. At the end of each cycle, the metaheuristic restarts its internal trajectory or population while preserving its learned Q-Table across cycles (and optionally across runs when \texttt{qtable\_load = 1}). Algorithm~\ref{alg:rko_main} summarizes the top-level parallel loop.
+
+\begin{algorithm}[htbp]
+\caption{RKO-Multi-3.0: parallel search in cycles}
+\label{alg:rko_main}
+\begin{algorithmic}[1]
+\Require Problem plugin $D$, configuration (\texttt{config.yaml}), time limit $T_{\max}$, restart fraction $r$, pool size $\lambda$
+\Ensure Best scalar solution $\chi^*$ and cooperative elite pool $\mathcal{P}$
+\State Initialize \texttt{SolverContext}, \texttt{PaddedRng} per thread, and global deadline $t_{\text{end}} \gets t_0 + T_{\max}$
+\State $\mathcal{P} \gets \Call{CreatePool}{\lambda}$ \AlgComment{Two-pass initialization for $M \ge 2$}
+\State Set $\chi^* \gets \mathcal{P}[0]$ and initialize atomic \texttt{worst\_pool\_ofv}
+\State \textbf{parallel for} each active metaheuristic $\mathcal{M}_j$ in its own OpenMP thread \textbf{do}
+  \State \quad Load or initialize Q-Table $Q_j$ (if \texttt{control\_mode = 1})
+  \State \quad \textbf{while} $t_{\text{now}} < t_{\text{end}}$ \textbf{and} $\neg\text{stopFlag}$ \textbf{do}
+    \State \quad \quad $T_c \gets \min\{r\, T_{\max},\; t_{\text{end}} - t_{\text{now}}\}$
+    \State \quad \quad \textbf{if} $T_c \le 0$ \textbf{then break}
+    \State \quad \quad Run one cycle of $\mathcal{M}_j$ for at most $T_c$ seconds, updating $\mathcal{P}$ and $Q_j$
+    \State \quad \quad If $M \ge 2$ and $(\mathbf{z}^*, \mathbf{z}^{\text{nad}})$ changed, run \texttt{rescalarizePool}
+  \State \quad \textbf{end while}
+  \State \quad Save $Q_j$ to \texttt{results/QTable\_$\mathcal{M}_j$.txt} (if \texttt{control\_mode = 1} and \texttt{qtable\_save = 1})
+\State \textbf{end parallel for}
+\State \Return $\chi^*$ and $\mathcal{P}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Cooperative Elite Pool}
+\label{sec:pool}
+
+The elite pool $\mathcal{P}$ stores $P = \lambda$ solutions for single-objective problems ($M = 1$) and $P = 2\lambda$ solutions for multi-objective problems ($M \ge 2$) so as to represent a well-spread Pareto front.
+
+\paragraph{Initialization (\texttt{CreatePool}, Algorithm~\ref{alg:create_pool}):}
+Generates $P$ random vectors $\chi \in [0,1)^n$ and decodes them in Pass~1 (updating $\mathbf{z}^*$ and $\mathbf{z}^{\text{nad}}$). In Pass~2 (when $M \ge 2$), all $P$ solutions are rescalarized under the consolidated bounds. Any pair of clones ($|f(\chi_a) - f(\chi_b)| < 10^{-9}$) is separated by perturbing $20\%$ of the keys of the duplicate and re-decoding. Finally, $\mathcal{P}$ is sorted by non-decreasing $f(\chi)$.
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{CreatePool}(\lambda)$}
+\label{alg:create_pool}
+\begin{algorithmic}[1]
+\State $P \gets \lambda$ if $M = 1$ else $2\lambda$
+\For{$i = 1$ \textbf{to} $P$}
+  \State Generate $\chi^{(i)} \sim \mathcal{U}(0,1)^n$ and evaluate $\mathbf{f}(\chi^{(i)})$ \AlgComment{Pass 1: update $\mathbf{z}^*, \mathbf{z}^{\text{nad}}$}
+\EndFor
+\If{$M \ge 2$}
+  \State Mark \texttt{boundsInitialized = true} and rescalarize all $\chi^{(1)}, \dots, \chi^{(P)}$ \AlgComment{Pass 2}
+\EndIf
+\State Separate any clones ($|f(\chi^{(a)}) - f(\chi^{(b)})| < 10^{-9}$) by re-sampling $20\%$ of the duplicate's keys
+\State Sort $\mathcal{P} = \{\chi^{(1)}, \dots, \chi^{(P)}\}$ by non-decreasing $f(\chi)$ and refresh atomic bounds
+\State \Return $\mathcal{P}$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Update Policies (\texttt{UpdatePool}, Algorithm~\ref{alg:update_pool}):}
+When a thread submits a candidate $\chi$, \texttt{UpdatePool} first performs a \textbf{lock-free atomic pre-filter} (active when $M = 1$ or \texttt{poolUpdateMethod = 0}): if $|\mathcal{P}| = P$ and $f(\chi) \ge \texttt{worst\_pool\_ofv}$, the candidate is discarded immediately without acquiring \texttt{pool\_lock}. Under multi-objective Pareto policies (\texttt{method} $\in \{1, 2\}$), this scalar pre-filter is bypassed so that non-dominated Rank-1 solutions are never dropped. Inside \texttt{pool\_lock}, the global guardian rejects exact clones ($\max_k |f_k(\chi) - f_k(\mathbf{p})| \le 10^{-9}$ for $M \ge 2$, or $|f(\chi) - f(\mathbf{p})| < 10^{-9}$ for $M = 1$) and, for $M \ge 2$, strictly dominated candidates. Accepted candidates are inserted according to \texttt{poolUpdateMethod}:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Method 0 (Full-Pool Cosine Similarity --- Default / $M = 1$):} if $f(\chi) < f(\mathcal{P}[P-1])$, scans \emph{all} pool members strictly worse than $\chi$ ($0 \le i < P$ with $f(\mathcal{P}[i]) > f(\chi)$) and replaces the one with highest cosine similarity to $\chi$:
+  \begin{equation}
+    i^* = \arg\max_{\substack{0 \le i < P \\ f(\mathcal{P}[i]) > f(\chi)}}
+    \frac{\langle \chi,\; \mathcal{P}[i] \rangle}{\|\chi\|_2 \, \|\mathcal{P}[i]\|_2},
+    \label{eq:cosine}
+  \end{equation}
+  then re-sorts $\mathcal{P}$ by $f$.
+  \item \textbf{Method 1 (NSGA-II Non-Dominated Sorting~\cite{deb2002nsgaii}, $M \ge 2$):} forms $\mathcal{C} = \mathcal{P} \cup \{\chi\}$ of size $P + 1$, partitions $\mathcal{C}$ into non-dominated fronts $\mathcal{F}_1, \mathcal{F}_2, \dots$, computes crowding distance $\text{cd}_i$ (with $\text{cd} = \infty$ for objective extremes), and retains the best $P$ solutions under $(r_a < r_b) \lor (r_a = r_b \land \text{cd}_a > \text{cd}_b)$.
+  \item \textbf{Method 2 (Spatial Frontier Memory / Niche Geometry, $M \ge 2$):} identifies the current extremes $E_0 = \arg\min_i f_1(\mathcal{P}[i])$ and $E_1 = \arg\min_i f_0(\mathcal{P}[i])$ with chord vector $\mathbf{v} = \mathbf{f}(E_1) - \mathbf{f}(E_0)$, projects each point $\mathbf{z} = (f_0, f_1)$ onto $t = \operatorname{clamp}((\mathbf{z}-\mathbf{f}(E_0))\cdot \mathbf{v} / \|\mathbf{v}\|_2^2,\, 0,\, 1)$ with orthogonal distance $d_\perp = \|\mathbf{z} - (\mathbf{f}(E_0) + t\mathbf{v})\|_2$ and niche index $R = \min(K-1, \lfloor K t \rfloor)$ ($K = 5$, capacity $C = \lceil P/K \rceil$). If niche $R(\chi)$ is full, $\chi$ replaces the worst-$d_\perp$ member of $R(\chi)$ if $d_\perp(\chi)$ is smaller; if $R(\chi)$ is under capacity, $\chi$ evicts the worst-$d_\perp$ member of the most overcrowded niche, filling gaps along the Pareto frontier.
+\end{itemize}
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{UpdatePool}(\chi)$}
+\label{alg:update_pool}
+\begin{algorithmic}[1]
+\If{$(M = 1 \text{ \textbf{or} } \texttt{poolUpdateMethod} = 0)$ \textbf{and} $|\mathcal{P}| = P$ \textbf{and} $f(\chi) \ge \texttt{worst\_pool\_ofv}$}
+  \State \Return \AlgComment{Lock-free atomic rejection}
+\EndIf
+\State \textbf{enter critical(\texttt{pool\_lock})}
+  \If{$\chi$ is a clone of any $\mathbf{p} \in \mathcal{P}$ \textbf{or} ($M \ge 2$ \textbf{and} $\exists\,\mathbf{p} \in \mathcal{P}$ dominating $\chi$)}
+    \State \textbf{exit critical} and \Return
+  \EndIf
+  \State Stamp $\chi.\text{best\_time}$ and $\chi.\text{nameMH}$
+  \If{$\texttt{poolUpdateMethod} = 0$}
+    \If{$f(\chi) < f(\mathcal{P}[P-1])$}
+      \State Find $i^* = \arg\max_{0 \le i < P:\, f(\mathcal{P}[i]) > f(\chi)} \cos(\chi, \mathcal{P}[i])$
+      \State $\mathcal{P}[i^*] \gets \chi$ and sort $\mathcal{P}$ by non-decreasing $f$
+    \EndIf
+  \ElsIf{$\texttt{poolUpdateMethod} = 1$}
+    \State $\mathcal{P} \gets \textsc{NSGA2Select}(\mathcal{P} \cup \{\chi\},\, P)$
+  \Else
+    \State $\mathcal{P} \gets \textsc{SpatialNicheUpdate}(\mathcal{P},\, \chi,\, K = 5)$
+  \EndIf
+  \State Update global incumbent $\chi^*$ if $f(\chi) < f(\chi^*)$ and refresh atomic \texttt{worst\_pool\_ofv}
+\State \textbf{exit critical}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Controlled Information Exchange}
+\label{sec:exchange}
+
+Reading the elite pool at every iteration causes premature convergence across threads. In RKO-Multi-3.0, thirteen search metaheuristics (\texttt{SA}, \texttt{ILS}, \texttt{E-ILS}, \texttt{VNS}, \texttt{GRASP}, \texttt{ALNS}, \texttt{TS}, \texttt{BRKGA}, \texttt{BRKGA-CS}, \texttt{GA}, \texttt{PSO}, \texttt{DE}, and \texttt{ACO}) read from $\mathcal{P}$ exclusively through a deterministic time-gated Nelder-Mead trigger controlled by $\tau_{\min}$ (default $0.005$) and $\tau_{\max}$ (default $0.20$):
+\begin{equation}
+  \text{Trigger NM} \iff
+  \big(\text{improv} = 1 \;\land\; \Delta t_{\text{NM}} \ge \tau_{\min} T_{\max}\big)
+  \;\lor\;
+  \big(\Delta t_{\text{NM}} \ge \tau_{\max} T_{\max}\big),
+  \label{eq:nm_trigger}
+\end{equation}
+where $\Delta t_{\text{NM}} = t_{\text{now}} - t_{\text{last NM}}$. Thus, Nelder-Mead is throttled during rapid early progress and forced during stagnation. Only \texttt{IPR} (which builds paths directly between elite pairs) and \texttt{ALNS} (pool-based destroy/repair and stagnation diversification) sample $\mathcal{P}$ directly.
+
+% =============================================================================
+\section{Shared Components}
+\label{sec:shared}
+% =============================================================================
+
+All metaheuristics share a common library of problem-independent operators over $[0,1)^n$ implemented in \texttt{src/core/method.cpp}. Whenever an operator produces a key $v \notin [0,1)$ (as in \texttt{ChaosLS}, \texttt{DE}, \texttt{PSO}, and \texttt{TS}), the inline utility \texttt{ReflectKey($v$)} reflects $v$ back into $[0,1)$ (first reducing modulo period $2.0$ if $|v| > 10^6$), preserving local continuity without accumulating mass at the boundaries $0$ and $1$.
+
+\subsection{Shaking}
+\label{sec:shaking}
+
+\textsc{Shaking}$(\chi, \beta_{\min}, \beta_{\max})$ (Algorithm~\ref{alg:shaking}) draws a perturbation rate $\beta \sim \mathcal{U}(\beta_{\min}, \beta_{\max})$, sets $K = \min\{n, \lfloor \beta n \rfloor + 1\}$, and applies up to $K$ modifications chosen uniformly among \textbf{five moves}: (1) random key reset, (2) key mirroring $1 - \chi_i$, (3) random pair swap, (4) adjacent swap, and (5) \textbf{block reversal} on the sorted permutation of keys $\pi$ (reversing a block of length $\ell \in [2, \max(2, K - k)]$, equivalent to a 2-opt move for permutation decoders).
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{Shaking}(\chi, \beta_{\min}, \beta_{\max})$}
+\label{alg:shaking}
+\begin{algorithmic}[1]
+\State $\chi' \gets \chi$; draw $\beta \sim \mathcal{U}(\beta_{\min}, \beta_{\max})$; $K \gets \min\{n,\; \lfloor \beta n \rfloor + 1\}$; $k \gets 0$
+\While{$k < K$}
+  \State Draw move $m \in \{1, 2, 3, 4, 5\}$ uniformly at random
+  \If{$m = 1$} \State Draw $i \in \{1,\dots,n\}$; $\chi'_i \gets \mathcal{U}(0,1)$; $k \gets k + 1$
+  \ElsIf{$m = 2$} \State Draw $i \in \{1,\dots,n\}$; $\chi'_i \gets 1 - \chi'_i$; $k \gets k + 1$
+  \ElsIf{$m = 3$} \State Draw distinct $i, j \in \{1,\dots,n\}$; swap $\chi'_i \leftrightarrow \chi'_j$; $k \gets k + 1$
+  \ElsIf{$m = 4$} \State Draw $i \in \{1,\dots,n-1\}$; swap $\chi'_i \leftrightarrow \chi'_{i+1}$; $k \gets k + 1$
+  \Else \AlgComment{Move 5: block reversal on sorted keys}
+    \State Compute $\pi$ sorting $\chi'$ ascending; draw $\ell \in [2, \max(2, K - k)]$ and start $s$
+    \State Reverse key values assigned to $\pi[s \dots s+\ell-1]$; $k \gets k + \ell$
+  \EndIf
+\EndWhile
+\State Evaluate $\chi'$ via $D(\chi')$ and \Return $\chi'$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Blending}
+\label{sec:blending}
+
+\textsc{Blending}$(\chi^a, \chi^b, \phi)$ (Algorithm~\ref{alg:blending}) combines two key vectors coordinate-wise with inheritance probability $\rho = 0.5$ and random-key mutation probability $\mu = 0.01$. Setting $\phi = +1$ copies $\chi^b_j$ directly; setting $\phi = -1$ uses the reflected complement $1 - \chi^b_j$.
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{Blending}(\chi^a, \chi^b, \phi)$}
+\label{alg:blending}
+\begin{algorithmic}[1]
+\For{$j = 1$ \textbf{to} $n$}
+  \If{$\mathcal{U}(0,1) < \mu$} \AlgComment{$\mu = 0.01$}
+    \State $\chi'_j \gets \mathcal{U}(0,1)$
+  \ElsIf{$\mathcal{U}(0,1) < \rho$} \AlgComment{$\rho = 0.5$}
+    \State $\chi'_j \gets \chi^a_j$
+  \Else
+    \State $\chi'_j \gets \chi^b_j$ \textbf{if} $\phi = +1$ \textbf{else} $\operatorname{clamp}(1 - \chi^b_j,\, 0,\, 1 - 10^{-7})$
+  \EndIf
+\EndFor
+\State Evaluate $\chi'$ via $D(\chi')$ and \Return $\chi'$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Local Search: RVND}
+\label{sec:rvnd}
+
+Randomized Variable Neighborhood Descent (\textsc{RVND}, Algorithm~\ref{alg:rvnd}) explores \textbf{four} random-key neighborhoods in random order: \textsc{SwapLS} (Algorithm~\ref{alg:swapls}), \textsc{MirrorLS} (implemented as \texttt{InvertLS}, Algorithm~\ref{alg:mirrorls}), \textsc{FareyLS} (Algorithm~\ref{alg:fareyls}), and \textsc{ChaosLS} (Algorithm~\ref{alg:chaosls}). Each neighborhood supports both \emph{First Improvement} (\texttt{strategy = 1}, default) and \emph{Best Improvement} (\texttt{strategy = 2}). Whenever a neighborhood improves $\chi$, the full list $\text{NSL} = \{1, 2, 3, 4\}$ is restored; execution terminates when $\text{NSL} = \emptyset$, the cap of $20$ neighborhood explorations is reached, or the global deadline expires.
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{RVND}(\chi)$}
+\label{alg:rvnd}
+\begin{algorithmic}[1]
+\State $\text{NSL} \gets \{1, 2, 3, 4\}$ \AlgComment{Swap, Mirror, Farey, Chaos}
+\State $\text{iter} \gets 0$
+\While{$\text{NSL} \neq \emptyset$ \textbf{and} $\text{iter} < 20$ \textbf{and} $\neg\text{stopFlag}$}
+  \State $\text{iter} \gets \text{iter} + 1$; select $k \in \text{NSL}$ uniformly at random
+  \State $\chi' \gets \text{LocalSearch}_k(\chi)$
+  \If{$f(\chi') < f(\chi)$}
+    \State $\chi \gets \chi'$; $\text{NSL} \gets \{1, 2, 3, 4\}$
+  \Else
+    \State $\text{NSL} \gets \text{NSL} \setminus \{k\}$
+  \EndIf
+\EndWhile
+\State \Return $\chi$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{SwapLS}(\chi)$ --- first improvement (linear-capped $O(20n)$)}
+\label{alg:swapls}
+\begin{algorithmic}[1]
+\If{$n(n-1)/2 \le 20n$}
+  \State Let $\mathcal{L}$ be all $n(n-1)/2$ pairs $(i, j)$ with $i < j$ in random order
+\Else
+  \State Sample $20n$ distinct random pairs $(i, j)$ with $i \neq j$ into $\mathcal{L}$
+\EndIf
+\For{each $(i, j) \in \mathcal{L}$ \textbf{while} $\neg\text{stopFlag}$}
+  \State Swap $\chi_i \leftrightarrow \chi_j$ and evaluate $\chi$
+  \If{$f(\chi)$ improved}
+    \State Keep swap; \textbf{if} \texttt{strategy = 1} \textbf{then continue} from updated $\chi$
+  \Else
+    \State Revert swap $\chi_i \leftrightarrow \chi_j$
+  \EndIf
+\EndFor
+\State \Return $\chi$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{MirrorLS}(\chi)$ (\texttt{InvertLS}) --- first improvement}
+\label{alg:mirrorls}
+\begin{algorithmic}[1]
+\State Let $\pi$ be a random permutation of $\{1, \dots, n\}$
+\For{$i = 1$ \textbf{to} $n$ \textbf{while} $\neg\text{stopFlag}$}
+  \State $v_{\text{old}} \gets \chi_{\pi(i)}$; $\chi_{\pi(i)} \gets 1 - v_{\text{old}}$; evaluate $\chi$
+  \If{$f(\chi)$ did not improve}
+    \State $\chi_{\pi(i)} \gets v_{\text{old}}$
+  \EndIf
+\EndFor
+\State \Return $\chi$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{FareyLS}(\chi)$ --- first improvement}
+\label{alg:fareyls}
+\begin{algorithmic}[1]
+\State Let $\mathcal{F}_7 = \{0, \frac{1}{7}, \frac{1}{6}, \frac{1}{5}, \frac{1}{4}, \frac{2}{7}, \frac{1}{3}, \frac{2}{5}, \frac{3}{7}, \frac{1}{2}, \frac{4}{7}, \frac{3}{5}, \frac{2}{3}, \frac{5}{7}, \frac{3}{4}, \frac{4}{5}, \frac{5}{6}, \frac{6}{7}, 1\}$ ($18$ intervals)
+\State Let $\pi$ be a random permutation of $\{1, \dots, n\}$
+\For{$i = 1$ \textbf{to} $n$ \textbf{while} $\neg\text{stopFlag}$}
+  \State $v_{\text{old}} \gets \chi_{\pi(i)}$
+  \For{each interval $[a_q, b_q]$ of $\mathcal{F}_7$ ($q = 1, \dots, 18$)}
+    \State $\chi_{\pi(i)} \gets \mathcal{U}(a_q, b_q)$; evaluate $\chi$
+    \If{$f(\chi)$ improved}
+      \State Keep $\chi_{\pi(i)}$ and \textbf{break} (if \texttt{strategy = 1})
+    \EndIf
+  \EndFor
+  \If{no interval improved} $\chi_{\pi(i)} \gets v_{\text{old}}$ \EndIf
+\EndFor
+\State \Return $\chi$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{ChaosLS}(\chi)$ --- first improvement}
+\label{alg:chaosls}
+\begin{algorithmic}[1]
+\State Initialize Lorenz attractor ($\sigma=10, \varrho=28, b=8/3, \Delta t = 0.01$, Heun 2-step, 500 burn-in steps) and logistic map $x_{k+1} = 4 x_k (1 - x_k)$
+\State Radius $r \gets 0.2$ ($r_{\min}=0.01, r_{\max}=0.5$); $\text{noImp} \gets 0$
+\For{$t = 1$ \textbf{to} $18n$ \textbf{while} $\neg\text{stopFlag}$}
+  \State Advance Lorenz 20 steps and logistic map to obtain index $i \in \{1,\dots,n\}$ and chaotic step $\delta_c \in [-1, 1]$
+  \State $v_{\text{old}} \gets \chi_i$; $\chi_i \gets \textsc{ReflectKey}(v_{\text{old}} + r \cdot \delta_c)$; evaluate $\chi$
+  \If{$f(\chi)$ improved}
+    \State $r \gets \max(r_{\min},\, 0.7\, r)$; $\text{noImp} \gets 0$
+  \Else
+    \State $\chi_i \gets v_{\text{old}}$; $\text{noImp} \gets \text{noImp} + 1$
+    \If{$\text{noImp} \ge n$} $r \gets \min(r_{\max},\, 1.5\, r)$; $\text{noImp} \gets 0$ \EndIf
+  \EndIf
+\EndFor
+\State \Return $\chi$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Nelder-Mead Search}
+\label{sec:nm}
+
+\textsc{NelderMead}$(\chi_1)$ (Algorithm~\ref{alg:nm}) constructs a three-vertex simplex $(\chi_1, \chi_2, \chi_3)$ by sampling two distinct solutions $\chi_2, \chi_3$ from $\mathcal{P}$ (under \texttt{pool\_lock}), sorts them so that $f(\chi_1) \le f(\chi_2) \le f(\chi_3)$, and iteratively applies \textsc{Blending}-based Reflection, Expansion, Contraction, and Shrink moves until either the number of non-improving iterations exceeds $n$, the number of evaluations reaches $n$, or the global deadline expires. On exit, $\chi_1$ is replaced only if the best point $\chi_{\text{best}}$ found strictly improves the original $\chi_1^{\text{orig}}$.
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{NelderMead}(\chi_1)$}
+\label{alg:nm}
+\begin{algorithmic}[1]
+\State $\chi_1^{\text{orig}} \gets \chi_1$; sample two distinct $\chi_2, \chi_3 \in \mathcal{P}$ under \texttt{pool\_lock}
+\State Sort $(\chi_1, \chi_2, \chi_3)$ so that $f(\chi_1) \le f(\chi_2) \le f(\chi_3)$
+\State $\chi_0 \gets \textsc{Blending}(\chi_1, \chi_2, +1)$; $\chi_{\text{best}} \gets \chi_0$; $\text{it} \gets 0$; $\text{ev} \gets 1$
+\While{$\text{it} \le n$ \textbf{and} $\text{ev} < n$ \textbf{and} $\neg\text{stopFlag}$}
+  \State $\text{shrink} \gets \text{false}$; $\chi_r \gets \textsc{Blending}(\chi_0, \chi_3, -1)$; $\text{ev} \gets \text{ev} + 1$
+  \If{$f(\chi_r) < f(\chi_{\text{best}})$} $\chi_{\text{best}} \gets \chi_r$ \EndIf
+  \If{$f(\chi_r) < f(\chi_1)$} \AlgComment{Expansion}
+    \State $\chi_e \gets \textsc{Blending}(\chi_r, \chi_0, -1)$; $\text{ev} \gets \text{ev} + 1$
+    \State $\chi_3 \gets \chi_e$ \textbf{if} $f(\chi_e) < f(\chi_r)$ \textbf{else} $\chi_r$
+  \ElsIf{$f(\chi_r) < f(\chi_2)$}
+    \State $\chi_3 \gets \chi_r$
+  \Else \AlgComment{Contraction}
+    \State $\chi_c \gets \textsc{Blending}(\chi_r, \chi_0, +1)$ \textbf{if} $f(\chi_r) < f(\chi_3)$ \textbf{else} $\textsc{Blending}(\chi_0, \chi_3, +1)$; $\text{ev} \gets \text{ev} + 1$
+    \If{$f(\chi_c) < \min\{f(\chi_r), f(\chi_3)\}$} $\chi_3 \gets \chi_c$ \textbf{else} $\text{shrink} \gets \text{true}$ \EndIf
+  \EndIf
+  \If{$\text{shrink}$}
+    \State $\chi_2 \gets \textsc{Blending}(\chi_1, \chi_2, +1)$; $\chi_3 \gets \textsc{Blending}(\chi_1, \chi_3, +1)$; $\text{ev} \gets \text{ev} + 2$
+  \EndIf
+  \State Re-sort $(\chi_1, \chi_2, \chi_3)$; $\chi_0 \gets \textsc{Blending}(\chi_1, \chi_2, +1)$; $\text{ev} \gets \text{ev} + 1$
+  \State Update $\chi_{\text{best}}$; reset $\text{it} \gets 0$ if $\chi_{\text{best}}$ improved else $\text{it} \gets \text{it} + 1$
+\EndWhile
+\State \Return $\chi_{\text{best}}$ \textbf{if} $f(\chi_{\text{best}}) < f(\chi_1^{\text{orig}})$ \textbf{else} $\chi_1^{\text{orig}}$
+\end{algorithmic}
+\end{algorithm}
+
+% =============================================================================
+\section{Online Parameter Control with Q-Learning}
+\label{sec:qlearning}
+% =============================================================================
+
+In online mode (\texttt{control\_mode = 1}), each metaheuristic adapts its own hyperparameters dynamically via tabular Q-Learning~\cite{watkins1992}. In offline mode (\texttt{control\_mode = 0}), fixed values from \texttt{param-offline.yaml} are used.
+
+\subsection{Markov Decision Process}
+\label{sec:mdp}
+
+If a metaheuristic has $d$ controlled parameters with candidate sets $\mathcal{V}_1, \dots, \mathcal{V}_d$ (from \texttt{param-online.yaml}), the state space is the Cartesian product $\mathcal{S} = \mathcal{V}_1 \times \dots \times \mathcal{V}_d$ of size $|\mathcal{S}| = \prod_{k=1}^d |\mathcal{V}_k|$. Instead of allowing jumps between arbitrary states (which would yield $|\mathcal{S}|^2$ entries), RKO-Multi-3.0 restricts actions from state $s$ to \textbf{single-parameter adjacent transitions} using mixed-radix \texttt{stride} arithmetic:
+\begin{itemize}[leftmargin=*]
+  \item \emph{Maintain} ($s' = s$);
+  \item \emph{Decrease} parameter $k$ by one level ($s' = s - \text{stride}_k$, if index $> 0$);
+  \item \emph{Increase} parameter $k$ by one level ($s' = s + \text{stride}_k$, if index $< |\mathcal{V}_k| - 1$).
+\end{itemize}
+Every state therefore has at most $2d + 1$ legal actions, keeping the Q-Table compact and fast to converge. Initial Q-values are sampled uniformly from $\mathcal{U}(0.005, 0.01)$.
+
+\subsection{Learning Rule and Policy}
+\label{sec:ql_rule}
+
+At each Q-Learning epoch (generation, iteration, or cooling cycle, depending on the metaheuristic), the agent selects action $a_t$ via an $\varepsilon$-greedy policy, runs one epoch under the resulting parameter tuple $s_{t+1}$, and observes a \textbf{universal binary reward}:
+\begin{equation}
+  R_t = \begin{cases}
+    1, & \text{if the metaheuristic improved its local best } f^* \text{ during the epoch},\\
+    0, & \text{otherwise}.
+  \end{cases}
+  \label{eq:ql_reward}
+\end{equation}
+
+The learning rate decays linearly over the current cycle of duration $T_c$ (\texttt{double cycleTime}):
+\begin{equation}
+  \text{lf}_t = \max\!\left(0.1,\; 1.0 - 0.9\,\frac{t_{\text{cycle}}}{T_c}\right),
+  \label{eq:ql_lf}
+\end{equation}
+and the Bellman update is applied with discount factor $\text{df} = 0.8$:
+\begin{equation}
+  Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \text{lf}_t \Big( R_t + \text{df} \max_{a' \in \mathcal{A}(s_{t+1})} Q(s_{t+1}, a') - Q(s_t, a_t) \Big).
+  \label{eq:bellman}
+\end{equation}
+
+The exploration rate $\varepsilon$ starts at $\varepsilon_0 = 0.95$ and decreases whenever the best objective improves, proportional to the bounded relative improvement $\delta$:
+\begin{equation}
+  \delta = \min\!\left(\delta_{\max},\; \frac{f_{\text{old}}^* - f_{\text{new}}^*}{\max(10^{-9},\, |f_{\text{old}}^*|)}\right),
+  \qquad
+  \varepsilon \leftarrow \max\!\big(\varepsilon_{\min},\; \varepsilon - \delta\big),
+  \label{eq:eps_decay}
+\end{equation}
+with $\delta_{\max} = 0.1$ and universal floor $\varepsilon_{\min} = 0.1$ across all metaheuristics (including \texttt{ACO}). When \texttt{qtable\_save = 1}, the table is exported to \texttt{results/QTable\_<MH>.txt}; when \texttt{qtable\_load = 1}, a saved table is reloaded only if its state count, parameter count, and parameter grid match the current YAML within $10^{-9}$.
+
+\subsection{General Scheme of a Metaheuristic in RKO-Multi-3.0}
+\label{sec:general_scheme}
+
+Algorithm~\ref{alg:general_mh} shows the canonical cycle structure shared by all adaptive metaheuristics, and Table~\ref{tab:ql_epochs} summarizes the Q-Learning epoch, local-search intensification target, and Nelder-Mead target for each of the fifteen methods.
+
+\begin{algorithm}[htbp]
+\caption{General scheme of a metaheuristic in RKO-Multi-3.0}
+\label{alg:general_mh}
+\begin{algorithmic}[1]
+\Require Cycle budget $T_c$, Q-Table $Q$ (if online), global deadline $t_{\text{end}}$
+\State Initialize trajectory / population; set $\varepsilon \gets 0.95$, $t_{\text{last NM}} \gets t_{\text{now}}$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select action $a_t$ via $\varepsilon$-greedy on $Q(s_t, \cdot)$ and apply parameter vector $s_{t+1}$
+  \State Execute one epoch of the metaheuristic; submit improvements to $\textsc{UpdatePool}$
+  \State Apply intensification (\textsc{RVND}) on promising solution(s)
+  \If{Eq.~\eqref{eq:nm_trigger} triggers Nelder-Mead}
+    \State Call $\textsc{NelderMead}$ on the designated target; update $t_{\text{last NM}}$; submit to $\textsc{UpdatePool}$
+  \EndIf
+  \State Compute binary reward $R_t \in \{0, 1\}$, update $\varepsilon$ via Eq.~\eqref{eq:eps_decay}, update $Q(s_t, a_t)$ via Eq.~\eqref{eq:bellman}
+  \State $s_t \gets s_{t+1}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Epoch of Q-Learning, RVND intensification target, and Nelder-Mead target in each metaheuristic.}
+\label{tab:ql_epochs}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{MH} & \textbf{Q-Learning epoch} & \textbf{RVND intensification} & \textbf{Nelder-Mead target} \\
+\midrule
+\texttt{BRKGA} & generation & best offspring of the generation & best individual (\texttt{Pop[0]}) \\
+\texttt{BRKGA-CS} & generation (post-CS) & community representatives (up to 5) & best individual (\texttt{Pop[0]}) \\
+\texttt{GA} & generation & best offspring (replaces worst) & best individual \\
+\texttt{DE} & generation & best trial vector (replaces worst) & best individual \\
+\texttt{PSO} & generation & best particle of the generation & global best (\texttt{Gbest}) \\
+\texttt{ACO} & generation & best ant of the generation & best archive solution (\texttt{T[0]}) \\
+\texttt{SA} & cooling cycle & best solution after improving level & current solution \\
+\texttt{ILS} & iteration & every perturbed solution & current solution \\
+\texttt{E-ILS} & perturbation-level cycle & every perturbed solution & best solution \\
+\texttt{VNS} & sweep $k = 1, \dots, k_{\max}$ & every perturbed solution & current solution \\
+\texttt{GRASP} & grid sweep $h_s \to h_e$ & every constructed solution & current solution \\
+\texttt{ALNS} & cooling cycle & promising repaired solutions & current solution \\
+\texttt{TS} & iteration & new best solutions & current solution \\
+\texttt{IPR} & one path & --- & --- (operates on elite pairs) \\
+\texttt{MultiStart} & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =============================================================================
+\section{Metaheuristics}
+\label{sec:metaheuristics}
+% =============================================================================
+
+This section describes each of the fifteen metaheuristics integrated in RKO-Multi-3.0, following the exact ordering of~\cite{chaves2025rko} (v3). Unless noted otherwise, every method runs inside the cycle loop of Algorithm~\ref{alg:rko_main}, submits every improving solution to $\textsc{UpdatePool}$, and updates Q-Learning with the universal binary reward $R_t \in \{0, 1\}$.
+
+% -----------------------------------------------------------------------------
+\subsection{Biased Random-Key Genetic Algorithm (BRKGA)}
+\label{sec:brkga}
+
+BRKGA~\cite{goncalves2011brkga} evolves a population of $p$ random-key vectors partitioned into $p_e = \operatorname{round}(p \cdot \text{pe})$ elite individuals and $p - p_e$ non-elite individuals. Each generation produces: (i) the $p_e$ elite vectors copied unchanged; (ii) $p_m = \operatorname{round}(p \cdot \text{pm})$ random mutants; and (iii) $p - p_e - p_m$ offspring generated by parameterized uniform crossover between one elite parent and a second parent (chosen from the non-elite set with probability $0.5$ or from the full population otherwise), inheriting each key from the better parent with probability $\rho_e > 0.5$. The best offspring of each generation is intensified by \textsc{RVND}, and when $p$ changes online, the population is truncated (preserving elites) or completed with crossover offspring (Algorithm~\ref{alg:brkga}).
+
+\begin{algorithm}[htbp]
+\caption{BRKGA (\texttt{src/mh/brkga.cpp})}
+\label{alg:brkga}
+\begin{algorithmic}[1]
+\State Generate and evaluate initial population $\mathcal{P}_{\text{pop}}$ of size $p$; sort ascending by $f$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(p, \text{pe}, \text{pm}, \rho_e)$ via Q-Learning (if online); resize $\mathcal{P}_{\text{pop}}$ to $p$ if needed
+  \State Copy top $p_e$ elites to $\mathcal{P}_{\text{next}}$; generate $p_m$ random mutants
+  \State Generate $p - p_e - p_m$ offspring by biased uniform crossover ($\rho_e$)
+  \State Apply $\textsc{RVND}$ to the best offspring; update $\mathcal{P}_{\text{pop}} \gets \mathcal{P}_{\text{next}}$ and sort
+  \State Submit $\mathcal{P}_{\text{pop}}[0]$ to $\textsc{UpdatePool}$
+  \If{Eq.~\eqref{eq:nm_trigger} triggers}
+    \State $\chi_{\text{nm}} \gets \textsc{NelderMead}(\mathcal{P}_{\text{pop}}[0])$; replace $\mathcal{P}_{\text{pop}}[0]$ if improved; $\textsc{UpdatePool}(\chi_{\text{nm}})$
+  \EndIf
+  \State Update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{BRKGA with Clustering Search (BRKGA-CS)}
+\label{sec:brkga_cs}
+
+BRKGA-CS combines BRKGA with community detection over the elite set (Algorithm~\ref{alg:brkga_cs}). There are no separate mutant individuals: diversity is injected inside crossover by replacing each key with $\mathcal{U}(0,1)$ with probability $p_m$. Whenever the best solution stagnates for $10$ generations (or periodically), a similarity graph is built over the elite individuals using Pearson correlation threshold $0.6$ and partitioned via Label Propagation. Up to $5$ community representatives receive \textsc{RVND}, while the remaining community members are partially re-sampled. Q-Learning is updated \emph{after} the Clustering Search step so that improvements from CS are credited to the active parameter state.
+
+\begin{algorithm}[htbp]
+\caption{BRKGA-CS (\texttt{src/mh/brkga\_cs.cpp})}
+\label{alg:brkga_cs}
+\begin{algorithmic}[1]
+\State Generate and evaluate initial population $\mathcal{P}_{\text{pop}}$ of size $p$; sort ascending by $f$; $\text{stag} \gets 0$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(p, \text{pe}, \text{pm}, \rho_e)$ via Q-Learning (if online); resize $\mathcal{P}_{\text{pop}}$ if needed
+  \State Copy $p_e$ elites; generate $p - p_e$ offspring with internal key mutation ($p_m$)
+  \State Sort $\mathcal{P}_{\text{pop}}$; reset $\text{stag} \gets 0$ if $\mathcal{P}_{\text{pop}}[0]$ improved else $\text{stag} \gets \text{stag} + 1$
+  \If{$\text{stag} \ge 10$} \AlgComment{Clustering Search}
+    \State Build elite correlation graph (threshold $0.6$) and detect communities via Label Propagation
+    \State Apply $\textsc{RVND}$ to at most $5$ community representatives; re-sample other community members
+    \State Re-sort $\mathcal{P}_{\text{pop}}$; $\text{stag} \gets 0$
+  \EndIf
+  \State Submit $\mathcal{P}_{\text{pop}}[0]$ to $\textsc{UpdatePool}$; trigger $\textsc{NelderMead}(\mathcal{P}_{\text{pop}}[0])$ via Eq.~\eqref{eq:nm_trigger}
+  \State Update Q-Learning (post-CS) with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Genetic Algorithm (GA)}
+\label{sec:ga}
+
+The generational GA~\cite{goldberg1989} maintains a population of size $\text{Pop}$ evolved via binary tournament selection, uniform crossover with probability $p_c$, per-key uniform mutation with probability $p_m$, and elitism preserving the best individual (Algorithm~\ref{alg:ga}). Each generation intensifies the best offspring with \textsc{RVND} (replacing the worst individual of the new population) and applies time-gated Nelder-Mead.
+
+\begin{algorithm}[htbp]
+\caption{GA (\texttt{src/mh/ga.cpp})}
+\label{alg:ga}
+\begin{algorithmic}[1]
+\State Initialize and evaluate population $\mathcal{P}_{\text{pop}}$ of size $\text{Pop}$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\text{Pop}, p_c, p_m)$ via Q-Learning (if online); resize $\mathcal{P}_{\text{pop}}$ if needed
+  \State Preserve best individual in $\mathcal{P}_{\text{next}}$; fill remaining slots via tournament selection, uniform crossover ($p_c$), and key mutation ($p_m$)
+  \State Apply $\textsc{RVND}$ to best offspring and replace worst member of $\mathcal{P}_{\text{next}}$
+  \State $\mathcal{P}_{\text{pop}} \gets \mathcal{P}_{\text{next}}$; submit best to $\textsc{UpdatePool}$
+  \If{Eq.~\eqref{eq:nm_trigger} triggers}
+    \State Apply $\textsc{NelderMead}$ on best individual; replace worst member of $\mathcal{P}_{\text{pop}}$ if improved
+  \EndIf
+  \State Update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Differential Evolution (DE)}
+\label{sec:de}
+
+Differential Evolution~\cite{storn1997de} adapts the \texttt{DE/rand/1/bin} scheme to $[0,1)^n$ (Algorithm~\ref{alg:de}). For each target vector $\chi^{(i)}$, three distinct indices $r_1, r_2, r_3 \neq i$ are drawn and a mutant vector is formed with boundary reflection:
+\begin{equation}
+  v_j = \textsc{ReflectKey}\!\big(\chi^{(r_1)}_j + F\,(\chi^{(r_2)}_j - \chi^{(r_3)}_j)\big), \qquad j = 1, \dots, n.
+  \label{eq:de_mut}
+\end{equation}
+Binomial crossover with rate $Cr$ (guaranteeing at least one mutated coordinate $j_{\text{rand}}$) produces trial vector $\mathbf{u}^{(i)}$, which replaces $\chi^{(i)}$ if $f(\mathbf{u}^{(i)}) \le f(\chi^{(i)})$. The best trial vector of each generation undergoes \textsc{RVND} and replaces the worst member of the population if it improves.
+
+\begin{algorithm}[htbp]
+\caption{DE (\texttt{src/mh/de.cpp})}
+\label{alg:de}
+\begin{algorithmic}[1]
+\State Initialize and evaluate population $\mathcal{P}_{\text{pop}}$ of size $\text{Pop}$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\text{Pop}, Cr, F)$ via Q-Learning (if online); resize $\mathcal{P}_{\text{pop}}$ if needed
+  \For{$i = 1$ \textbf{to} $\text{Pop}$}
+    \State Draw distinct $r_1, r_2, r_3 \neq i$ and $j_{\text{rand}} \in \{1,\dots,n\}$
+    \State Build trial $\mathbf{u}^{(i)}$ via Eq.~\eqref{eq:de_mut} (with probability $Cr$ or $j = j_{\text{rand}}$) and evaluate
+    \If{$f(\mathbf{u}^{(i)}) \le f(\chi^{(i)})$} $\chi^{(i)} \gets \mathbf{u}^{(i)}$ \EndIf
+  \EndFor
+  \State Apply $\textsc{RVND}$ to best trial vector of the generation; replace worst in $\mathcal{P}_{\text{pop}}$ if improved
+  \State Submit global best to $\textsc{UpdatePool}$; trigger $\textsc{NelderMead}$ via Eq.~\eqref{eq:nm_trigger}
+  \State Update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Particle Swarm Optimization (PSO)}
+\label{sec:pso}
+
+PSO~\cite{clerc2002pso} maintains $P_{\text{size}}$ particles with positions $\chi^{(i)} \in [0,1)^n$, velocities $\mathbf{v}^{(i)}$ initialized in $[-0.1, 0.1]^n$, personal bests $\mathbf{p}^{(i)}$, and global best $\mathbf{g}$ (Algorithm~\ref{alg:pso}). At each generation, velocities and positions are updated with inertia $w$, cognitive/social weights $c_1, c_2$, and boundary reflection:
+\begin{equation}
+  v^{(i)}_j \leftarrow w\, v^{(i)}_j + c_1 r_1 (p^{(i)}_j - \chi^{(i)}_j) + c_2 r_2 (g_j - \chi^{(i)}_j),
+  \qquad
+  \chi^{(i)}_j \leftarrow \textsc{ReflectKey}\!\big(\chi^{(i)}_j + v^{(i)}_j\big),
+  \label{eq:pso_upd}
+\end{equation}
+with $r_1, r_2 \sim \mathcal{U}(0,1)$. If $\mathbf{g}$ stagnates for $20$ generations, the worst $20\%$ of the swarm is re-initialized randomly.
+
+\begin{algorithm}[htbp]
+\caption{PSO (\texttt{src/mh/pso.cpp})}
+\label{alg:pso}
+\begin{algorithmic}[1]
+\State Initialize $P_{\text{size}}$ particles $\chi^{(i)}$, velocities $\mathbf{v}^{(i)} \in [-0.1, 0.1]^n$, personal bests $\mathbf{p}^{(i)}$, and global best $\mathbf{g}$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(P_{\text{size}}, c_1, c_2, w)$ via Q-Learning (if online); resize swarm if needed
+  \For{$i = 1$ \textbf{to} $P_{\text{size}}$}
+    \State Update $\mathbf{v}^{(i)}$ and $\chi^{(i)}$ via Eq.~\eqref{eq:pso_upd}; evaluate $\chi^{(i)}$; update $\mathbf{p}^{(i)}$ and $\mathbf{g}$
+  \EndFor
+  \State Apply $\textsc{RVND}$ to best particle of the generation; update $\mathbf{g}$ and $\textsc{UpdatePool}(\mathbf{g})$
+  \If{$\mathbf{g}$ stagnated for $20$ generations}
+    \State Re-initialize the worst $20\%$ of particles randomly; reset stagnation counter
+  \EndIf
+  \If{Eq.~\eqref{eq:nm_trigger} triggers}
+    \State $\mathbf{g}' \gets \textsc{NelderMead}(\mathbf{g})$; update $\mathbf{g}$ and worst $\mathbf{p}^{(i)}$ if improved; $\textsc{UpdatePool}(\mathbf{g}')$
+  \EndIf
+  \State Update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Ant Colony Optimization for Continuous Domains ($\text{ACO}_{\mathbb{R}}$)}
+\label{sec:aco}
+
+Continuous ACO~\cite{socha2008acor} maintains a sorted solution archive $\mathcal{T} = \{\mathbf{s}^{(1)}, \dots, \mathbf{s}^{(k)}\}$ of size $k$ with Gaussian rank weights $\omega_\ell \propto \exp\big(-(\ell - 1)^2 / (2 q^2 k^2)\big)$ (Algorithm~\ref{alg:aco}). At each generation, $m$ ants are constructed: each ant selects a guide solution $\mathbf{s}^{(g)} \in \mathcal{T}$ with probability $\omega_g / \sum_\ell \omega_\ell$ and samples each coordinate $j$ from $\mathcal{N}(s^{(g)}_j, \sigma_{g,j}^2)$, where $\sigma_{g,j} = \frac{\xi}{k-1}\sum_{\ell=1}^k |s^{(\ell)}_j - s^{(g)}_j|$, wrapped/reflected into $[0,1)$. The best ant receives \textsc{RVND}, the archive retains the best $k$ vectors from $\mathcal{T} \cup \{\text{ants}\}$, and Q-Learning uses the universal floor $\varepsilon_{\min} = 0.1$.
+
+\begin{algorithm}[htbp]
+\caption{$\text{ACO}_{\mathbb{R}}$ (\texttt{src/mh/aco.cpp})}
+\label{alg:aco}
+\begin{algorithmic}[1]
+\State Initialize and evaluate archive $\mathcal{T}$ of size $k$; sort ascending by $f$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(k, m, q, \xi)$ via Q-Learning (if online); resize $\mathcal{T}$ if needed
+  \State Compute rank weights $\omega_\ell$ ($\ell = 1, \dots, k$)
+  \For{$a = 1$ \textbf{to} $m$}
+    \State Select guide $g \in \{1, \dots, k\}$ proportionally to $\omega_g$
+    \State Sample $\chi^{(a)}_j \sim \mathcal{N}(s^{(g)}_j, \sigma_{g,j}^2)$ for $j = 1, \dots, n$, keeping $\chi^{(a)}_j \in [0,1)$; evaluate $\chi^{(a)}$
+  \EndFor
+  \State Apply $\textsc{RVND}$ to best ant; merge ants into $\mathcal{T}$ and keep top $k$
+  \State Submit $\mathcal{T}[0]$ to $\textsc{UpdatePool}$; trigger $\textsc{NelderMead}(\mathcal{T}[0])$ via Eq.~\eqref{eq:nm_trigger}
+  \State Update Q-Learning with $R \in \{0, 1\}$ and $\varepsilon_{\min} = 0.1$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Simulated Annealing (SA)}
+\label{sec:sa}
+
+In RKO-Multi-3.0, SA uses \textbf{relative temperature scaling} driven by an exponential moving average of positive cost differences $\bar{\Delta}$ (memory factor $0.99$) so that cooling schedules remain scale-invariant across single- and multi-objective scalarizers (Algorithm~\ref{alg:sa}). An entire cooling cycle (from $T \gets T_0$ down to $T \le 0.01$, cooling $T \leftarrow \alpha T$, with re-annealing $T \gets T_0 / 2$ on subsequent cycles) constitutes a single Q-Learning epoch. At each temperature level, $SA_{\max}$ perturbed neighbors are evaluated via \textsc{Shaking}$(\chi, \beta_{\min}, \beta_{\max})$ and accepted if $\Delta < 0$ or with probability $\exp(-\Delta / (\bar{\Delta}\, T))$. Whenever a temperature level improves the cycle best $\chi^*$, \textsc{RVND} intensifies $\chi^*$.
+
+\begin{algorithm}[htbp]
+\caption{SA (\texttt{src/mh/sa.cpp})}
+\label{alg:sa}
+\begin{algorithmic}[1]
+\State Generate initial $\chi$; $\chi^* \gets \chi$; initialize $\bar{\Delta}$ from random perturbations; $\text{firstCycle} \gets \text{true}$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(SA_{\max}, \alpha, \beta_{\min}, \beta_{\max}, T_0)$ via Q-Learning (if online)
+  \State $T \gets T_0$ \textbf{if} $\text{firstCycle}$ \textbf{else} $T_0 / 2$; $\text{firstCycle} \gets \text{false}$
+  \While{$T > 0.01$ \textbf{and} $t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+    \State $\text{levelImp} \gets \text{false}$
+    \For{$i = 1$ \textbf{to} $SA_{\max}$}
+      \State $\chi' \gets \textsc{Shaking}(\chi, \beta_{\min}, \beta_{\max})$; $\Delta \gets f(\chi') - f(\chi)$
+      \If{$\Delta > 0$} $\bar{\Delta} \gets 0.99\,\bar{\Delta} + 0.01\,\Delta$ \EndIf
+      \If{$\Delta < 0$ \textbf{or} $\mathcal{U}(0,1) < \exp(-\Delta / (\bar{\Delta}\, T))$}
+        \State $\chi \gets \chi'$
+        \If{$f(\chi) < f(\chi^*)$} $\chi^* \gets \chi$; $\text{levelImp} \gets \text{true}$; $\textsc{UpdatePool}(\chi^*)$ \EndIf
+      \EndIf
+    \EndFor
+    \If{$\text{levelImp}$} $\chi^* \gets \textsc{RVND}(\chi^*)$; $\chi \gets \chi^*$; $\textsc{UpdatePool}(\chi^*)$ \EndIf
+    \State Trigger $\textsc{NelderMead}(\chi)$ via Eq.~\eqref{eq:nm_trigger}; $T \gets \alpha\, T$
+  \EndWhile
+  \State Update Q-Learning with $R \in \{0, 1\}$ (one epoch per cooling cycle)
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Iterated Local Search (ILS)}
+\label{sec:ils}
+
+ILS alternates between perturbation via \textsc{Shaking}$(\chi, \beta_{\min}, \beta_{\max})$ and local search via \textsc{RVND} (Algorithm~\ref{alg:ils}). To escape deep basins of attraction, if $10$ consecutive iterations fail to improve $\chi$, the search accepts the current perturbed local optimum $\chi''$ (random-walk acceptance) and resets the counter.
+
+\begin{algorithm}[htbp]
+\caption{ILS (\texttt{src/mh/ils.cpp})}
+\label{alg:ils}
+\begin{algorithmic}[1]
+\State Generate random $\chi$; $\chi \gets \textsc{RVND}(\chi)$; $\chi^* \gets \chi$; $\text{noImp} \gets 0$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\beta_{\min}, \beta_{\max})$ via Q-Learning (if online)
+  \State $\chi' \gets \textsc{Shaking}(\chi, \beta_{\min}, \beta_{\max})$; $\chi'' \gets \textsc{RVND}(\chi')$
+  \If{$f(\chi'') < f(\chi)$}
+    \State $\chi \gets \chi''$; $\text{noImp} \gets 0$
+    \If{$f(\chi) < f(\chi^*)$} $\chi^* \gets \chi$; $\textsc{UpdatePool}(\chi^*)$ \EndIf
+  \Else
+    \State $\text{noImp} \gets \text{noImp} + 1$
+    \If{$\text{noImp} \ge 10$} $\chi \gets \chi''$; $\text{noImp} \gets 0$ \EndIf
+  \EndIf
+  \State Trigger $\textsc{NelderMead}(\chi)$ via Eq.~\eqref{eq:nm_trigger}; update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Enhanced Iterated Local Search (E-ILS)}
+\label{sec:eils}
+
+E-ILS escalates perturbation strength across $L = 5$ discrete levels linearly spanning $[\beta_{\min}, \beta_{\max}]$ (Algorithm~\ref{alg:eils}). At each level $\ell \in \{1, \dots, L\}$, it performs up to $N_{\max}$ shake-and-\textsc{RVND} attempts starting from $\chi^*$. Any strict improvement immediately updates $\chi^*$ and resets to level $\ell = 1$; exhausting all $L$ levels completes one Q-Learning epoch and triggers time-gated Nelder-Mead on $\chi^*$.
+
+\begin{algorithm}[htbp]
+\caption{E-ILS (\texttt{src/mh/eils.cpp})}
+\label{alg:eils}
+\begin{algorithmic}[1]
+\State Generate random $\chi^*$; $\chi^* \gets \textsc{RVND}(\chi^*)$; $\textsc{UpdatePool}(\chi^*)$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\beta_{\min}, \beta_{\max}, N_{\max})$ via Q-Learning (if online); $\text{epochImp} \gets 0$; $\ell \gets 1$
+  \While{$\ell \le 5$ \textbf{and} $t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+    \State $\beta_\ell \gets \beta_{\min} + \frac{\ell - 1}{4}(\beta_{\max} - \beta_{\min})$; $\text{improved} \gets \text{false}$
+    \For{$a = 1$ \textbf{to} $N_{\max}$}
+      \State $\chi' \gets \textsc{Shaking}(\chi^*, \beta_\ell, \beta_\ell)$; $\chi'' \gets \textsc{RVND}(\chi')$
+      \If{$f(\chi'') < f(\chi^*)$}
+        \State $\chi^* \gets \chi''$; $\textsc{UpdatePool}(\chi^*)$; $\text{improved} \gets \text{true}$; $\text{epochImp} \gets 1$; \textbf{break}
+      \EndIf
+    \EndFor
+    \State $\ell \gets 1$ \textbf{if} $\text{improved}$ \textbf{else} $\ell + 1$
+  \EndWhile
+  \State Trigger $\textsc{NelderMead}(\chi^*)$ via Eq.~\eqref{eq:nm_trigger}; update Q-Learning with $R = \text{epochImp}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Variable Neighborhood Search (VNS)}
+\label{sec:vns}
+
+VNS~\cite{mladenovic1997vns} sweeps $k_{\max}$ nested shaking radii with intensity $k \cdot \beta_{\min}$ (Algorithm~\ref{alg:vns}). After shaking $\chi$ at level $k$ and applying \textsc{RVND}, an improvement updates $\chi$ and resets $k \gets 1$; otherwise $k \gets k + 1$. One complete sweep $k = 1, \dots, k_{\max}$ forms a Q-Learning epoch.
+
+\begin{algorithm}[htbp]
+\caption{VNS (\texttt{src/mh/vns.cpp})}
+\label{alg:vns}
+\begin{algorithmic}[1]
+\State Generate random $\chi$; $\chi \gets \textsc{RVND}(\chi)$; $\chi^* \gets \chi$; $\textsc{UpdatePool}(\chi^*)$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(k_{\max}, \beta_{\min})$ via Q-Learning (if online); $k \gets 1$; $\text{epochImp} \gets 0$
+  \While{$k \le k_{\max}$ \textbf{and} $t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+    \State $\beta_k \gets \min(0.95,\; k \cdot \beta_{\min})$
+    \State $\chi' \gets \textsc{Shaking}(\chi, \beta_k, \beta_k)$; $\chi'' \gets \textsc{RVND}(\chi')$
+    \If{$f(\chi'') < f(\chi)$}
+      \State $\chi \gets \chi''$; $k \gets 1$
+      \If{$f(\chi) < f(\chi^*)$} $\chi^* \gets \chi$; $\textsc{UpdatePool}(\chi^*)$; $\text{epochImp} \gets 1$ \EndIf
+    \Else
+      \State $k \gets k + 1$
+    \EndIf
+    \State Trigger $\textsc{NelderMead}(\chi)$ via Eq.~\eqref{eq:nm_trigger}
+  \EndWhile
+  \State Update Q-Learning with $R = \text{epochImp}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Greedy Randomized Adaptive Search Procedure (GRASP)}
+\label{sec:grasp}
+
+Continuous Random-Key GRASP~\cite{chaves2024grasp,hirsch2007cgrasp} operates over a decreasing grid resolution $h$ from $h_s$ down to $h_e$ (halving $h \leftarrow h / 2$ whenever a sweep fails to improve, Algorithm~\ref{alg:grasp}). At each grid size $h$, \textsc{ConstructGreedyRandomized} (Algorithm~\ref{alg:grasp_constr}) performs coordinate-wise line searches in random order, builds a Restricted Candidate List (RCL) controlled by threshold $\alpha$, and updates the chosen coordinate. In offline mode, $\alpha$ is drawn from $\mathcal{U}(0.1, 0.9)$ at each construction; in online mode, $(\alpha, h_s, h_e)$ are controlled by Q-Learning.
+
+\begin{algorithm}[htbp]
+\caption{GRASP (\texttt{src/mh/grasp.cpp})}
+\label{alg:grasp}
+\begin{algorithmic}[1]
+\State Generate random $\chi^*$; $\textsc{UpdatePool}(\chi^*)$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\alpha, h_s, h_e)$ via Q-Learning (if online; draw $\alpha \sim \mathcal{U}(0.1, 0.9)$ if offline)
+  \State Generate random $\chi$; $h \gets h_s$; $\text{epochImp} \gets 0$
+  \While{$h \ge h_e$ \textbf{and} $t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+    \State $\chi' \gets \textsc{ConstructGreedyRandomized}(\chi, h, \alpha)$
+    \State $\chi'' \gets \textsc{RVND}(\chi')$
+    \If{$f(\chi'') < f(\chi)$}
+      \State $\chi \gets \chi''$
+      \If{$f(\chi) < f(\chi^*)$} $\chi^* \gets \chi$; $\textsc{UpdatePool}(\chi^*)$; $\text{epochImp} \gets 1$ \EndIf
+    \Else
+      \State $h \gets h / 2$
+    \EndIf
+    \State Trigger $\textsc{NelderMead}(\chi)$ via Eq.~\eqref{eq:nm_trigger}
+  \EndWhile
+  \State Update Q-Learning with $R = \text{epochImp}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{$\textsc{ConstructGreedyRandomized}(\chi, h, \alpha)$}
+\label{alg:grasp_constr}
+\begin{algorithmic}[1]
+\State Unfixed set $U \gets \{1, \dots, n\}$; $\text{improv} \gets \text{false}$
+\While{$U \neq \emptyset$ \textbf{and} $\neg\text{stopFlag}$}
+  \For{each coordinate $i \in U$}
+    \State Run line search on $\chi_i$ with step $h$ to find best key $z_i \in [0,1)$ and cost $g_i$
+  \EndFor
+  \State $g_{\min} \gets \min_{i \in U} g_i$; $g_{\max} \gets \max_{i \in U} g_i$
+  \State $\text{RCL} \gets \{i \in U : g_i \le g_{\min} + \alpha (g_{\max} - g_{\min})\}$
+  \State Draw $j \in \text{RCL}$ uniformly; set $\chi_j \gets z_j$ if $g_j < f(\chi)$; $U \gets U \setminus \{j\}$
+\EndWhile
+\State \Return $\chi$
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Adaptive Large Neighborhood Search (ALNS)}
+\label{sec:alns}
+
+ALNS replaces legacy LNS in RKO-Multi-3.0 (Algorithm~\ref{alg:alns}). Each cooling cycle is a Q-Learning epoch controlling $(\beta_{\min}, \beta_{\max}, T_0, \alpha)$ with relative temperature scaling (initial $T_0$, re-annealing $0.3\, T_0$, stopping $T \le 0.01$). At every step, $K \in [\lceil \beta_{\min} n \rceil, \lceil \beta_{\max} n \rceil]$ keys are destroyed using \textbf{four Destroy operators} (\texttt{Random}, \texttt{Related} around a pivot key value, \texttt{Segment} on sorted keys, and \texttt{Pool} targeting keys that differ from a random elite member) and rebuilt via \textbf{three Repair operators} (\texttt{Greedy} sampling 6 random intervals of $\mathcal{F}_7$ while preserving \texttt{TSol::objs}, \texttt{Random}, and \texttt{Pool}). Operator weights are selected by roulette wheel and updated every \textbf{50 steps} with reaction factor $\eta = 0.1$, weight floor $0.05$, and scores \texttt{33 / 9 / 13 / 0} (new global best / better than current / accepted worse / rejected). Selective \textsc{RVND} runs whenever $f(\chi') < f(\chi)$ or $f(\chi') - f(\chi^*) \le \bar{\Delta}$, and if a cooling cycle fails to improve $\chi^*$, the trajectory diversifies from $\mathcal{P}$.
+
+\begin{algorithm}[htbp]
+\caption{ALNS (\texttt{src/mh/alns.cpp})}
+\label{alg:alns}
+\begin{algorithmic}[1]
+\State Generate initial $\chi$; $\chi^* \gets \chi$; initialize operator weights $w_d = 1$ ($d \in \{1..4\}$), $w_r = 1$ ($r \in \{1..3\}$)
+\State Initialize $\bar{\Delta}$; $\text{firstCycle} \gets \text{true}$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\beta_{\min}, \beta_{\max}, T_0, \alpha)$ via Q-Learning (if online)
+  \State $T \gets T_0$ \textbf{if} $\text{firstCycle}$ \textbf{else} $0.3\, T_0$; $\text{firstCycle} \gets \text{false}$; $\text{cycleImp} \gets 0$; $\text{step} \gets 0$
+  \While{$T > 0.01$ \textbf{and} $t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+    \State Choose Destroy $d$ and Repair $r$ via roulette wheel; draw $K \in [\lceil \beta_{\min} n \rceil, \lceil \beta_{\max} n \rceil]$
+    \State $\chi' \gets \textsc{Repair}_r(\textsc{Destroy}_d(\chi, K))$
+    \If{$f(\chi') < f(\chi)$ \textbf{or} $f(\chi') - f(\chi^*) \le \bar{\Delta}$}
+      \State $\chi' \gets \textsc{RVND}(\chi')$ \AlgComment{Selective intensification}
+    \EndIf
+    \State $\Delta \gets f(\chi') - f(\chi)$; update $\bar{\Delta}$ if $\Delta > 0$
+    \If{$f(\chi') < f(\chi^*)$}
+      \State $\chi \gets \chi'$; $\chi^* \gets \chi'$; $\text{cycleImp} \gets 1$; $\textsc{UpdatePool}(\chi^*)$; score $+33$
+    \ElsIf{$\Delta < 0$}
+      \State $\chi \gets \chi'$; score $+9$
+    \ElsIf{$\mathcal{U}(0,1) < \exp(-\Delta / (\bar{\Delta}\, T))$}
+      \State $\chi \gets \chi'$; score $+13$
+    \EndIf
+    \State $\text{step} \gets \text{step} + 1$; every $50$ steps update $w_d, w_r$ ($\eta = 0.1$, floor $0.05$) and cool $T \gets \alpha\, T$
+    \State Trigger $\textsc{NelderMead}(\chi)$ via Eq.~\eqref{eq:nm_trigger}
+  \EndWhile
+  \If{$\text{cycleImp} = 0$} diversify $\chi$ from $\mathcal{P}$ \EndIf
+  \State Update Q-Learning with $R = \text{cycleImp}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Tabu Search (TS)}
+\label{sec:ts}
+
+Adaptive Random-Key Tabu Search~\cite{glover1989tabu} evaluates $\lceil \nu n \rceil$ candidate neighbors per iteration using \textbf{five adaptive moves} (Algorithm~\ref{alg:ts}): (1) \texttt{Swap}, (2) \texttt{Mirror} ($1 - \chi_i$), (3) \texttt{Farey} (random interval of $\mathcal{F}_7$), (4) \texttt{Gaussian} ($\textsc{ReflectKey}(\chi_i + \mathcal{N}(0, 0.1^2))$), and (5) \texttt{BlockReversal} (length up to $0.2n$ on sorted keys). Move weights are updated every $20$ iterations with scores \texttt{33 / 9 / 1}. Tabu status is tracked \textbf{per key} (\texttt{tabuUntil[i]}, tenure capped at $0.25n$) with an aspiration criterion overriding tabu status whenever a move improves $\chi^*$. New global bests receive \textsc{RVND}, and after $\text{maxNoImp}$ non-improving iterations the search escapes via \textsc{Shaking}$(\chi^*, \beta_{\min}, \beta_{\max})$.
+
+\begin{algorithm}[htbp]
+\caption{TS (\texttt{src/mh/ts.cpp})}
+\label{alg:ts}
+\begin{algorithmic}[1]
+\State Generate initial $\chi$; $\chi^* \gets \chi$; $\texttt{tabuUntil}[1..n] \gets 0$; initialize 5 move weights $w_m = 1$; $\text{it} \gets 0$; $\text{noImp} \gets 0$
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\text{maxNoImp}, \text{tenure}, \nu, \beta_{\min}, \beta_{\max})$ via Q-Learning (if online); $\text{it} \gets \text{it} + 1$
+  \State Evaluate $\lceil \nu n \rceil$ neighbors using roulette-selected moves from \{Swap, Mirror, Farey, Gaussian, BlockReversal\}
+  \State Select best admissible neighbor $\chi'$ (non-tabu or satisfying aspiration $f(\chi') < f(\chi^*)$)
+  \State $\chi \gets \chi'$; mark modified key(s) tabu until $\text{it} + \min(\text{tenure}, \lfloor 0.25n \rfloor)$
+  \If{$f(\chi) < f(\chi^*)$}
+    \State $\chi \gets \textsc{RVND}(\chi)$; $\chi^* \gets \chi$; $\textsc{UpdatePool}(\chi^*)$; $\text{noImp} \gets 0$; score $+33$
+  \Else
+    \State $\text{noImp} \gets \text{noImp} + 1$; score $+9$ if improved current else $+1$
+    \If{$\text{noImp} \ge \text{maxNoImp}$}
+      \State $\chi \gets \textsc{Shaking}(\chi^*, \beta_{\min}, \beta_{\max})$; $\texttt{tabuUntil}[1..n] \gets 0$; $\text{noImp} \gets 0$
+    \EndIf
+  \EndIf
+  \State Every $20$ iterations update move weights; trigger $\textsc{NelderMead}(\chi)$ via Eq.~\eqref{eq:nm_trigger}
+  \State Update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{Implicit Path-Relinking (IPR)}
+\label{sec:ipr}
+
+IPR~\cite{andrade2021ipr,glover1996} operates directly on distinct elite pairs $(\chi^a, \chi^g)$ drawn from $\mathcal{P}$ (Algorithm~\ref{alg:ipr}). Keys are grouped into blocks of size $B = \max(1, \lfloor \alpha_b n \rfloor)$, and six path types are supported (controlled by Q-Learning online): (0) \texttt{OneWay}, (1) \texttt{BackAndForth}, (2) \texttt{Mixed}, (3) \texttt{Truncated} (stopping at $50\%$ of the path), (4) \texttt{GRAPR} (randomized greedy with $30\%$ RCL), and (5) \texttt{External} ($\phi = -1$, moving toward $1 - \chi^g$). Algorithm~\ref{alg:ipr_path} details the greedy one-way block transition.
+
+\begin{algorithm}[htbp]
+\caption{IPR (\texttt{src/mh/ipr.cpp})}
+\label{alg:ipr}
+\begin{algorithmic}[1]
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Select $(\alpha_b, \text{typePR})$ via Q-Learning (if online)
+  \State Sample two distinct elite solutions $\chi^a, \chi^g \in \mathcal{P}$ under \texttt{pool\_lock}
+  \State Build path according to $\text{typePR} \in \{0,\dots,5\}$ with block size $B = \max(1, \lfloor \alpha_b n \rfloor)$
+  \State Let $\chi_{\text{best}}$ be the best intermediate solution found along the path
+  \If{$f(\chi_{\text{best}}) < \min\{f(\chi^a), f(\chi^g)\}$}
+    \State $\chi_{\text{best}} \gets \textsc{RVND}(\chi_{\text{best}})$; $\textsc{UpdatePool}(\chi_{\text{best}})$
+  \EndIf
+  \State Update Q-Learning with $R \in \{0, 1\}$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{Greedy one-way path between $\chi^a$ and $\chi^g$ (internal: $\phi = +1$; external: $\phi = -1$)}
+\label{alg:ipr_path}
+\begin{algorithmic}[1]
+\State Partition $\{1, \dots, n\}$ into blocks $\mathcal{B}_1, \dots, \mathcal{B}_q$ of size $B$; $\chi \gets \chi^a$; $\chi_{\text{best}} \gets \chi^a$
+\State Remaining blocks $R \gets \{1, \dots, q\}$
+\While{$|R| > 1$ \textbf{and} $\neg\text{stopFlag}$}
+  \For{each block $b \in R$}
+    \State Tentatively replace $\chi_j$ ($j \in \mathcal{B}_b$) with $\chi^g_j$ (if $\phi=+1$) or $1 - \chi^g_j$ (if $\phi=-1$); evaluate cost $c_b$
+  \EndFor
+  \State Choose $b^* = \arg\min_{b \in R} c_b$ (or from top $30\%$ RCL in \texttt{GRAPR})
+  \State Commit block $b^*$ into $\chi$; $R \gets R \setminus \{b^*\}$
+  \If{$f(\chi) < f(\chi_{\text{best}})$} $\chi_{\text{best}} \gets \chi$ \EndIf
+\EndWhile
+\State \Return $\chi_{\text{best}}$
+\end{algorithmic}
+\end{algorithm}
+
+% -----------------------------------------------------------------------------
+\subsection{MultiStart}
+\label{sec:multistart}
+
+MultiStart (Algorithm~\ref{alg:multistart}) serves as the parameter-free baseline: it repeatedly generates random vectors $\chi \sim \mathcal{U}(0,1)^n$, evaluates them, and submits improvements to $\mathcal{P}$ without local search, Nelder-Mead, or Q-Learning.
+
+\begin{algorithm}[htbp]
+\caption{MultiStart (\texttt{src/mh/multistart.cpp})}
+\label{alg:multistart}
+\begin{algorithmic}[1]
+\While{$t_{\text{cycle}} < T_c$ \textbf{and} $\neg\text{stopFlag}$}
+  \State Generate $\chi \sim \mathcal{U}(0,1)^n$ and evaluate $D(\chi)$
+  \State Submit $\chi$ to $\textsc{UpdatePool}(\chi)$
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+% =============================================================================
+\section{Using the Framework}
+\label{sec:using}
+% =============================================================================
+
+To solve a new combinatorial optimization problem with RKO-Multi-3.0, the user implements a single C++20 file (e.g., \texttt{problems/my\_problem.cpp}) inheriting from \texttt{rkolib::core::IProblem} and registers it with \texttt{REGISTER\_RKO\_PROBLEM}. No changes to the solver core are required.
+
+\begin{lstlisting}[language=C++, caption={Minimal C++20 multi-objective plugin template for RKO-Multi-3.0.}]
+#include "rkolib/core/problem.hpp"
+
+class MyMultiProblem : public rkolib::core::IProblem {
+  int n_ = 0;
+public:
+  void load(const std::string& filename) override { /* read instance */ }
+  void decode(rkolib::core::TSol& sol) const override {
+    // Map sol.rk in [0,1)^n to a feasible solution and set raw objectives
+    // Canonical minimization convention: negate objectives to be maximized
+    sol.objs = { /* f_0(sol.rk), f_1(sol.rk) */ };
+  }
+  [[nodiscard]] int getDimension() const override { return n_; }
+  [[nodiscard]] int getNumObjectives() const override { return 2; }
+};
+
+REGISTER_RKO_PROBLEM(MyMultiProblem)
+\end{lstlisting}
+
+The solver core and problem plugin are built and executed from the repository root:
+\begin{lstlisting}[language=bash, caption={Building the solver core, compiling a plugin, and running RKO-Multi-3.0.}]
+make build                           # Build build/bin/rkosolver (once)
+make plugin PROB=my_problem          # Compile build/plugins/my_problem.so
+./build/bin/rkosolver \
+  --instance instances/inst.txt \
+  --config config/yaml/config.yaml \
+  --plugin build/plugins/my_problem.so \
+  --time 30 \
+  --seed 42
+\end{lstlisting}
+
+Table~\ref{tab:run_params} lists all runtime parameters in \texttt{config/yaml/config.yaml}. With a single metaheuristic and a fixed \texttt{seed > 0}, runs are bit-for-bit reproducible; with multiple parallel metaheuristics under a wall-clock time limit, thread scheduling may alter pool-update order, but the seed is always logged for traceability.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Run and multi-objective configuration parameters of RKO-Multi-3.0 (\texttt{config/yaml/config.yaml}).}
+\label{tab:run_params}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\midrule
+\texttt{metaheuristics} & 14 active MHs & List of metaheuristics launched (one OpenMP thread each) \\
+\texttt{max\_runs} & \texttt{1} & Number of independent runs \\
+\texttt{control\_mode} & \texttt{1} & \texttt{0}: offline parameters; \texttt{1}: online Q-Learning \\
+\texttt{seed} & \texttt{0} & \texttt{0}: system clock; $>0$: fixed reproducible seed (overridable via \texttt{--seed}) \\
+\texttt{qtable\_load} & \texttt{0} & \texttt{1}: reload saved Q-Table per MH (if grid matches within $10^{-9}$) \\
+\texttt{qtable\_save} & \texttt{1} & \texttt{1}: save each MH's Q-Table to \texttt{results/QTable\_<MH>.txt} \\
+\texttt{debug\_mode} & \texttt{0} & \texttt{0}: write output files to \texttt{results/}; \texttt{1}: verbose console output \\
+\texttt{local\_search\_strategy} & \texttt{1} & \texttt{1}: First Improvement; \texttt{2}: Best Improvement \\
+\texttt{restart\_threshold} & \texttt{1} & Cycle fraction $r \in (0, 1]$ of $T_{\max}$ before restart \\
+\texttt{elite\_pool\_size} & \texttt{10} & Base pool size $\lambda$ ($P = \lambda$ for $M=1$; $P = 2\lambda$ for $M \ge 2$) \\
+\texttt{tau\_min\_nm} / \texttt{tau\_max\_nm} & \texttt{0.005} / \texttt{0.20} & Min/max fractions of $T_{\max}$ gating Nelder-Mead calls \\
+\texttt{scalarization} & \texttt{"Gini\_Coefficient"} & \texttt{"Tchebycheff"}, \texttt{"WeightedSum"}, \texttt{"Gini\_Coefficient"}, \texttt{"Lexicographic\_MinMax"} \\
+\texttt{lexicographic\_decay} & \texttt{0.05} & Geometric decay $\gamma \in (0,1)$ for \texttt{Lexicographic\_MinMax} \\
+\texttt{default\_weights} & \texttt{[0.00, 1.00]} & Weight vector $\mathbf{w} \in \mathbb{R}^M$ (defaults to uniform $1/M$ if omitted) \\
+\texttt{ideal\_point} / \texttt{nadir\_point} & dynamic & Optional \emph{a priori} $\mathbf{z}^*$ / $\mathbf{z}^{\text{nad}}$ (lockable via \texttt{fixed\_*\_point}) \\
+\texttt{poolUpdateMethod} & \texttt{0} & \texttt{0}: Cosine Similarity; \texttt{1}: NSGA-II; \texttt{2}: Spatial Niche Geometry \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At the end of execution, RKO-Multi-3.0 writes structured outputs to \texttt{results/}:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{Results\_RKO.csv} / \texttt{Results\_MO\_RKO.csv}: tabular summary of best/mean \texttt{ofv}, raw objectives, total time, and discovery time (\texttt{best\_time});
+  \item \texttt{Solutions\_RKO.txt}: global best solution (\texttt{nameMH}, \texttt{objs}, and full key vector \texttt{rk});
+  \item \texttt{Pool\_Solutions\_RKO.txt}: full ranked elite pool (\texttt{OFV}, \texttt{MH}, \texttt{Best time}, \texttt{Objs}, \texttt{RK}) for Pareto-front reconstruction and hypervolume evaluation;
+  \item \texttt{Convergence\_Log.csv} and \texttt{QTable\_<MH>.txt}: convergence timeline and persisted Q-Tables.
+\end{itemize}
+
+% =============================================================================
+\appendix
+\section{Parameters of the Metaheuristics and Shared Components}
+\label{app:params}
+% =============================================================================
+
+Table~\ref{tab:mh_params} lists the default offline parameters (\texttt{config/yaml/param-offline.yaml}) and online Q-Learning candidate grids (\texttt{config/yaml/param-online.yaml}) for all fifteen metaheuristics, together with the Cartesian state-space size $|\mathcal{S}|$. Table~\ref{tab:shared_params} summarizes the internal constants of the shared components fixed in the codebase.
+
+\begin{small}
+\begin{longtable}{@{}llp{3.9cm}p{5.8cm}r@{}}
+\caption{Default Offline and Online (Q-Learning) parameters of all fifteen metaheuristics in RKO-Multi-3.0.}
+\label{tab:mh_params}\\
+\toprule
+\textbf{MH} & \textbf{Parameters} & \textbf{Offline (\texttt{control=0})} & \textbf{Online (\texttt{control=1})} & $|\mathcal{S}|$ \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{MH} & \textbf{Parameters} & \textbf{Offline (\texttt{control=0})} & \textbf{Online (\texttt{control=1})} & $|\mathcal{S}|$ \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{BRKGA} & $p, \text{pe}, \text{pm}, \rho_e$ & $987,\; 0.20,\; 0.15,\; 0.65$ & $\{300,400,500\}\times\{0.10,0.15,0.20\}^2\times\{0.60,0.65,0.70\}$ & $81$ \\
+\texttt{BRKGA-CS} & $p, \text{pe}, \text{pm}, \rho_e$ & $610,\; 0.20,\; 0.001,\; 0.65$ & $\{377,610,987\}\times\{0.15,0.20,0.25\}\times\{0.01,0.02,0.03\}\times\{0.60,0.65,0.70\}$ & $81$ \\
+\texttt{GA} & $\text{Pop}, p_c, p_m$ & $400,\; 0.98,\; 0.005$ & $\{200,400,600\}\times\{0.90,0.95,0.98\}\times\{0.02,0.03,0.05\}$ & $27$ \\
+\texttt{DE} & $\text{Pop}, Cr, F$ & $200,\; 0.50,\; 0.50$ & $\{100,200,300\}\times\{0.40,0.50,0.60\}\times\{0.50,0.55,0.60\}$ & $27$ \\
+\texttt{PSO} & $P_{\text{size}}, c_1, c_2, w$ & $200,\; 2.05,\; 2.05,\; 0.73$ & $\{100,200,300\}\times\{1.95,2.00,2.05\}^2\times\{0.73,0.74,0.75\}$ & $81$ \\
+\texttt{ACO} & $k, m, q, \xi$ & $50,\; 2,\; 0.01,\; 0.85$ & $\{50,75\}\times\{2,3\}\times\{0.01,0.1,0.3\}\times\{0.80,0.85\}$ & $24$ \\
+\texttt{SA} & $SA_{\max}, \alpha, \beta_{\min}, \beta_{\max}, T_0$ & $100, 0.97, 0.01, 0.05, 1.0$ & $\{100,200,300\}\times\{0.95,0.97,0.99\}\times\{0.01,0.02,0.03\}\times\{0.04,0.05,0.06\}\times\{0.25,0.5,1.0\}$ & $243$ \\
+\texttt{ILS} & $\beta_{\min}, \beta_{\max}$ & $0.10,\; 0.20$ & $\{0.05,0.10,0.15\}\times\{0.15,0.20,0.25\}$ & $9$ \\
+\texttt{E-ILS} & $\beta_{\min}, \beta_{\max}, N_{\max}$ & $0.10,\; 0.20,\; 3$ & $\{0.05,0.07,0.10\}\times\{0.15,0.20,0.25\}\times\{3,5,10\}$ & $27$ \\
+\texttt{VNS} & $k_{\max}, \beta_{\min}$ & $5,\; 0.05$ & $\{5,8,10\}\times\{0.02,0.04,0.05\}$ & $9$ \\
+\texttt{GRASP} & $\alpha, h_s, h_e$ & $0.10^a,\; 0.125,\; 0.00098$ & $\{0.10,0.15,0.20\}\times\{0.0625,0.125\}\times\{0.00049,0.00098\}$ & $12$ \\
+\texttt{ALNS} & $\beta_{\min}, \beta_{\max}, T_0, \alpha$ & $0.10,\; 0.30,\; 0.5,\; 0.95$ & $\{0.05,0.10,0.15\}\times\{0.15,0.20,0.25\}\times\{0.25,0.5,1.0\}\times\{0.95,0.96\}$ & $54$ \\
+\texttt{TS} & $\text{maxNoImp}, \text{ten}, \nu, \beta_{\min}, \beta_{\max}$ & $1000, 20, 0.50, 0.05, 0.25$ & $\{500,1000\}\times\{10,20\}\times\{0.70,0.80,0.90\}\times\{0.05\}\times\{0.25\}$ & $12$ \\
+\texttt{IPR} & $\alpha_b, \text{typePR}$ & $0.10,\; 0\text{ (\texttt{OneWay})}$ & $\{0.05,0.10,0.20\}\times\{0,1,2,3,4,5\}$ & $18$ \\
+\texttt{MultiStart} & --- & Parameter-free & Parameter-free & --- \\
+\end{longtable}
+\noindent{\footnotesize $^{a}$ In offline mode, GRASP draws $\alpha \sim \mathcal{U}(0.1, 0.9)$ at each construction.}
+\end{small}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Parameters of the shared components and internal constants (fixed in the codebase).}
+\label{tab:shared_params}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Component} & \textbf{Parameter} & \textbf{Value} \\
+\midrule
+Blending & inheritance probability $\rho$; random-key probability $\mu$ & $0.5$; $0.01$ \\
+RVND & neighborhoods; maximum explorations & Swap, Mirror, Farey, Chaos; $20$ \\
+Swap LS & sample size when $n(n-1)/2 > 20n$ & $20n$ pairs \\
+Chaos LS & moves; initial / min / max radius & $18n$; $0.2$ / $0.01$ / $0.5$ \\
+Nelder-Mead & iterations without improvement; max evaluations & $n$; $n$ \\
+Elite Pool & clone tolerance; initial clone perturbation; niche count $K$ & $10^{-9}$; $20\%$ of keys; $5$ \\
+Multi-Obj. Nadir & penalty filter; smoothing weight; trigger threshold & $10^{12}$; $0.8 / 0.2$; $0.5\%$ \\
+Q-Learning & $\varepsilon_0, \varepsilon_{\min}, \delta_{\max}, \text{df}$; initial $Q$; grid tolerance & $0.95, 0.1, 0.1, 0.8$; $\mathcal{U}(0.005, 0.01)$; $10^{-9}$ \\
+SA & final temperature; memory of $\bar{\Delta}$; re-annealing & $0.01$; $0.99$; $T_0 / 2$ \\
+ALNS & segment; reaction $\eta$; scores; repair sample; re-annealing & $50$; $0.1$; $33/9/13/0$; $6$ intervals; $0.3\,T_0$ \\
+TS & segment; scores; max tenure; max block reversal & $20$; $33/9/1$; $0.25n$; $0.2n$ \\
+PSO & initial velocity; stagnation; restarted fraction & $\pm 0.1$; $20$ generations; $20\%$ \\
+E-ILS / ILS & perturbation levels $L$ (E-ILS); random-walk threshold (ILS) & $5$; $10$ iterations \\
+IPR & RCL of GRAPR; truncated path limit & $30\%$; $50\%$ of moves \\
+BRKGA-CS & correlation threshold; stagnation; RVND representatives & $0.6$; $10$ generations; $5$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =============================================================================
+\begin{thebibliography}{99}
+
+\bibitem{andrade2021ipr}
+C.~E. Andrade, R.~F. Toso, J.~F. Gon\c{c}alves, and M.~G.~C. Resende.
+The multi-parent biased random-key genetic algorithm with implicit path-relinking and its real-world applications.
+\emph{European Journal of Operational Research}, 289(1):17--30, 2021.
+
+\bibitem{bean1994}
+J.~C. Bean.
+Genetic algorithms and random keys for sequencing and optimization.
+\emph{ORSA Journal on Computing}, 6(2):154--160, 1994.
+
+\bibitem{chaves2024grasp}
+A.~A. Chaves, M.~G.~C. Resende, and R.~M.~A. Silva.
+A random-key GRASP for combinatorial optimization.
+\emph{arXiv:2405.18681}, 2024.
+
+\bibitem{chaves2025rko}
+A.~A. Chaves, M.~G.~C. Resende, M.~J.~A. Schuetz, J.~K. Brubaker, H.~G. Katzgraber, E.~F. Arruda, and R.~M.~A. Silva.
+A random-key optimizer for combinatorial optimization.
+\emph{Journal of Heuristics}, 31:32, 2025. doi:10.1007/s10732-025-09568-z.
+
+\bibitem{clerc2002pso}
+M.~Clerc and J.~Kennedy.
+The particle swarm --- explosion, stability, and convergence in a multidimensional complex space.
+\emph{IEEE Transactions on Evolutionary Computation}, 6(1):58--73, 2002.
+
+\bibitem{deb2002nsgaii}
+K.~Deb, A.~Pratap, S.~Agarwal, and T.~Meyarivan.
+A fast and elitist multiobjective genetic algorithm: NSGA-II.
+\emph{IEEE Transactions on Evolutionary Computation}, 6(2):182--197, 2002.
+
+\bibitem{glover1989tabu}
+F.~Glover.
+Tabu search --- Part I.
+\emph{ORSA Journal on Computing}, 1(3):190--206, 1989.
+
+\bibitem{glover1996}
+F.~Glover.
+Tabu search and adaptive memory programming --- advances, applications and challenges.
+In R.~S. Barr, R.~V. Helgason, and J.~L. Kennington (eds.), \emph{Interfaces in Computer Science and Operations Research}, pp. 1--75. Kluwer, 1996.
+
+\bibitem{goldberg1989}
+D.~E. Goldberg.
+\emph{Genetic Algorithms in Search, Optimization, and Machine Learning}.
+Addison-Wesley, 1989.
+
+\bibitem{goncalves2011brkga}
+J.~F. Gon\c{c}alves and M.~G.~C. Resende.
+Biased random-key genetic algorithms for combinatorial optimization.
+\emph{Journal of Heuristics}, 17(5):487--525, 2011.
+
+\bibitem{hirsch2007cgrasp}
+M.~J. Hirsch, C.~N. Meneses, P.~M. Pardalos, and M.~G.~C. Resende.
+Global optimization by continuous GRASP.
+\emph{Optimization Letters}, 1:201--212, 2007.
+
+\bibitem{miettinen1999}
+K.~Miettinen.
+\emph{Nonlinear Multiobjective Optimization}.
+Kluwer Academic Publishers, 1999.
+
+\bibitem{mladenovic1997vns}
+N.~Mladenovi\'c and P.~Hansen.
+Variable neighborhood search.
+\emph{Computers \& Operations Research}, 24(11):1097--1100, 1997.
+
+\bibitem{socha2008acor}
+K.~Socha and M.~Dorigo.
+Ant colony optimization for continuous domains.
+\emph{European Journal of Operational Research}, 185(3):1155--1173, 2008.
+
+\bibitem{storn1997de}
+R.~Storn and K.~Price.
+Differential evolution --- a simple and efficient heuristic for global optimization over continuous spaces.
+\emph{Journal of Global Optimization}, 11(4):341--359, 1997.
+
+\bibitem{watkins1992}
+C.~J.~C.~H. Watkins and P.~Dayan.
+Q-learning.
+\emph{Machine Learning}, 8(3--4):279--292, 1992.
+
+\end{thebibliography}
+
+\end{document}

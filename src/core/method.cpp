@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <ranges>
@@ -27,16 +28,6 @@ namespace rkolib::core {
 
 bool sortByFitness(const TSol &lhs, const TSol &rhs) {
   return lhs.ofv < rhs.ofv;
-}
-
-double randomico(double min, double max) {
-  std::uniform_real_distribution dist(min, max);
-  return dist(SOLVER_RNG);
-}
-
-int irandomico(int min, int max) {
-  std::uniform_int_distribution dist(min, max);
-  return dist(SOLVER_RNG);
 }
 
 double get_time_in_seconds() {
@@ -180,6 +171,57 @@ namespace {
   return false;
 }
 
+// Doc v3b Sec. 3.3 & Alg. 3: restrict replacement to bottom half
+// {j >= floor(P/2) : ofv[j] > candidate.ofv} using combined score
+// 0.5 * rank_term + 0.5 * min_max_rescaled_cosine_similarity.
+[[nodiscard]] int SelectBottomHalfReplacementIndex(
+    const TSol &candidate, std::span<const TSol> pool) {
+  const int pool_size = static_cast<int>(pool.size());
+  const int half = pool_size / 2;
+  const int bottom_count = pool_size - half;
+  const double denom_rank = static_cast<double>(bottom_count);
+
+  static constexpr int kInlineCap = 128;
+  std::array<double, kInlineCap> inline_sims{};
+  std::vector<double> heap_sims;
+  double *sims = inline_sims.data();
+  if (bottom_count > kInlineCap) {
+    heap_sims.resize(static_cast<size_t>(bottom_count));
+    sims = heap_sims.data();
+  }
+
+  double min_sim = std::numeric_limits<double>::infinity();
+  double max_sim = -std::numeric_limits<double>::infinity();
+
+  for (int idx = half; idx < pool_size; ++idx) {
+    if (pool[idx].ofv > candidate.ofv) {
+      const double sim = CosineSimilarity(candidate.rk, pool[idx].rk);
+      sims[idx - half] = sim;
+      min_sim = std::min(min_sim, sim);
+      max_sim = std::max(max_sim, sim);
+    }
+  }
+
+  const double sim_span = max_sim - min_sim;
+  int target_idx = pool_size - 1;
+  double best_score = -1.0;
+
+  for (int idx = half; idx < pool_size; ++idx) {
+    if (pool[idx].ofv <= candidate.ofv) {
+      continue;
+    }
+    const double rank_term = static_cast<double>((idx + 1) - half) / denom_rank;
+    const double norm_sim =
+        (sim_span > 1e-12) ? ((sims[idx - half] - min_sim) / sim_span) : 0.0;
+    const double score = 0.5 * rank_term + 0.5 * norm_sim;
+    if (score >= best_score) {
+      best_score = score;
+      target_idx = idx;
+    }
+  }
+  return target_idx;
+}
+
 } // namespace
 
 void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int updateMethod) {
@@ -209,29 +251,26 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
             s.nameMH = mh;
 
             // ====================================================================
-            // POLICY 0: TACTICAL REPLACEMENT (COSINE) OR SINGLE-OBJECTIVE
+            // POLICY 0: TACTICAL REPLACEMENT (COSINE v3b) OR SINGLE-OBJECTIVE
             // ====================================================================
-            if (updateMethod == 0 || !is_mo) { 
+            if (updateMethod == 0 || !is_mo) {
                 if (s.ofv < SOLVER_POOL.back().ofv) {
-                    bool new_best = (s.ofv < SOLVER_POOL[0].ofv);
-                    int target_idx = pool_size - 1; 
-                    double max_sim = -2.0;          
+                    const bool new_best = (s.ofv < SOLVER_POOL[0].ofv);
+                    const double inserted_ofv = s.ofv;
+                    const int target_idx =
+                        SelectBottomHalfReplacementIndex(s, SOLVER_POOL);
 
-                    for (int i = 0; i < pool_size; i++) {
-                        if (SOLVER_POOL[i].ofv > s.ofv) {
-                            double sim = rkolib::core::CosineSimilarity(s.rk, SOLVER_POOL[i].rk);
-                            if (sim > max_sim) {
-                                max_sim = sim;
-                                target_idx = i;
-                            }
-                        }
+                    // Remove SOLVER_POOL[target_idx] and insert s in sorted position in O(P)
+                    int pos = target_idx;
+                    while (pos > 0 && s.ofv < SOLVER_POOL[pos - 1].ofv) {
+                        SOLVER_POOL[pos] = std::move(SOLVER_POOL[pos - 1]);
+                        --pos;
                     }
-                    SOLVER_POOL[target_idx] = s;
-                    std::ranges::sort(SOLVER_POOL, [](const auto& a, const auto& b) { return a.ofv < b.ofv; });
+                    SOLVER_POOL[pos] = std::move(s);
 
                     if (debug && new_best) {
-                        std::cout << "\n[DEBUG][pool] Nova melhor solucao pela MH (" << mh 
-                                  << "): ofv=" << s.ofv << std::endl;
+                        std::cout << "\n[DEBUG][pool] Nova melhor solucao pela MH (" << mh
+                                  << "): ofv=" << inserted_ofv << std::endl;
                     }
                 }
             }
@@ -279,7 +318,7 @@ void UpdatePoolSolutions(core::TSol s, std::string_view mh, const int debug, int
 
                 // Define fronteiras subsequentes
                 int i = 0;
-                while (!fronts[i].empty()) {
+                while (i < static_cast<int>(fronts.size()) && !fronts[i].empty()) {
                     std::vector<int> next_front;
                     for (int p : fronts[i]) {
                         for (int q : S_dom[p]) {
@@ -534,18 +573,41 @@ TSol Blending(TSol &s1, TSol &s2, double factor, const int n) {
       return s;
   }
 
-  for (int j = 0; j < n; j++) {
-    double value = 0.0;
-    if (randomico(0, 1) < 0.01) { // mu = 0.01 (Doc v3 Table 4)
-      value = randomico(0, 1);
-    } else if (randomico(0, 1) < 0.5) {
-      value = s1.rk[j];
-    } else if (factor == -1) { // Nelder-Mead reflection logic implicitly
-      value = std::clamp(1.0 - s2.rk[j], 0.0, 0.9999999);
-    } else {
-      value = s2.rk[j];
+  // Geometric skip for mu = 0.01 + 64-bit bit-packed parent selection (rho = 0.5)
+  // Produces the exact same distribution with ~mu*n + n/64 draws instead of 2n (Doc v3b Sec. 4.2)
+  auto &rng = SOLVER_RNG;
+  static constexpr double kInvLogOneMinusMu = -99.49916247342275; // 1.0 / ln(0.99)
+  auto draw_geo_skip = [&rng, n]() noexcept -> int {
+    const double u = std::max(1e-16, rng.nextUnit());
+    const double raw = std::floor(std::log(u) * kInvLogOneMinusMu);
+    return (raw >= static_cast<double>(n)) ? n : static_cast<int>(raw);
+  };
+
+  int next_mut = draw_geo_skip();
+  uint64_t bits = 0ULL;
+  int bits_left = 0;
+
+  for (int j = 0; j < n; ++j) {
+    if (j == next_mut) {
+      s.rk[j] = rng.nextUnit();
+      next_mut = j + 1 + draw_geo_skip();
+      continue;
     }
-    s.rk[j] = value;
+    if (bits_left == 0) {
+      bits = rng();
+      bits_left = 64;
+    }
+    const bool take_first = (bits & 1ULL) != 0ULL;
+    bits >>= 1;
+    --bits_left;
+
+    if (take_first) {
+      s.rk[j] = s1.rk[j];
+    } else if (factor == -1) { // Nelder-Mead reflection logic
+      s.rk[j] = std::clamp(1.0 - s2.rk[j], 0.0, 0.9999999);
+    } else {
+      s.rk[j] = s2.rk[j];
+    }
   }
   return s;
 }
