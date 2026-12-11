@@ -2,7 +2,7 @@
 
 This page documents the transversal mathematical and algorithmic mechanisms shared across **RKOSolver**: **Online Q-Learning**, **Local Search (`RVND` & Time-Gated `NelderMeadSearch`)**, **Implicit Path-Relinking (`IPR`)**, **Multi-Objective Scalarization**, and **Elite Pool Diversity Management**.
 
-For individual algorithm mechanics and parameter grids of all 15 registered metaheuristics, see the [Metaheuristics Catalog](metaheuristics.md).
+For individual algorithm mechanics and parameter grids of all 17 registered metaheuristics, see the [Metaheuristics Catalog](metaheuristics.md).
 
 ---
 
@@ -37,7 +37,7 @@ $$\varepsilon \leftarrow \max\!\big(\varepsilon_{\min}, \; \varepsilon \cdot (1 
 
 $$\text{lf} = \max\!\left(0.01, \; 1.0 - 0.9 \cdot \frac{t}{\max(10^{-6}, T_c)}\right), \qquad \text{df} = 0.8$$
 
-where $\varepsilon_{\min} = 0.10$ uniformly across all 14 Q-Learning metaheuristics (including `ACO`), and $T_c = \min\{r \cdot T_{\max}, T_{\max} - \text{elapsed}\}$ is the effective floating-point duration of the current cycle (`GetEffectiveCycleTime`). Every metaheuristic emits a **scale-independent binary reward** $R \in \{0.0, 1.0\}$ (`1.0` if the epoch improved the MH's best solution, `0.0` otherwise). Depending on the paradigm, epochs operate either **per iteration/generation** (`ILS`, `TS`, `BRKGA`, `BRKGA-CS` after community local search, `GA`, `PSO`, `DE`, `ACO`, `IPR`) or **per complete multi-step cycle** (`SA` and `ALNS` per cooling cycle, `VNS` over $k = 1 \dots k_{\max}$, `GRASP` over grid scales $h_s \to h_e$, and `EILS` over its 5 perturbation levels).
+where $\varepsilon_{\min} = 0.10$ uniformly across all 16 Q-Learning metaheuristics (including `ACO`, `EDA`, and `AILS-II`), and $T_c = \min\{r \cdot T_{\max}, T_{\max} - \text{elapsed}\}$ is the effective floating-point duration of the current cycle (`GetEffectiveCycleTime`). Every metaheuristic emits a **scale-independent binary reward** $R \in \{0.0, 1.0\}$ (`1.0` if the epoch improved the MH's best solution, `0.0` otherwise). Depending on the paradigm, epochs operate either **per iteration/generation** (`ILS`, `TS`, `BRKGA`, `BRKGA-CS` after community local search, `GA`, `PSO`, `DE`, `ACO`, `EDA`, `IPR`) or **per complete multi-step cycle/window** (`SA` and `ALNS` per cooling cycle, `VNS` over $k = 1 \dots k_{\max}$, `GRASP` over grid scales $h_s \to h_e$, `EILS` over its 5 perturbation levels, and `AILS-II` per window of $\gamma$ iterations).
 
 ### 1.3 Bellman Update & Conditional `UpdateMaxQ`
 
@@ -51,7 +51,8 @@ $$Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \text{lf} \cdot \big(R + \text{df} \cdot 
 ### 1.4 Q-Table Persistence (`SaveQTable` / `LoadQTable`)
 
 - At startup (right after `CreateStates`), each online metaheuristic calls `LoadQTable(S, method)` **only when `qtable_load: 1`** (disabled by default, `0`, to preserve statistical independence across runs).
-- The file `results/QTable_<method>.txt` is loaded **only if** the saved topology (`numStates`, `numPar`, parameter values per state within $10^{-9}$, `Qa.size()`, and action targets `Ai`) matches the current state space; otherwise the freshly initialized $\mathcal{U}(0.005, 0.01)$ Q-Table is kept safely.
+- When a single copy of a metaheuristic is active (`copy_total == 1`), persistence uses `results/QTable_<method>.txt`. When multiple independent copies run in parallel (`copy_total > 1`, e.g., `- EILS 3`), each copy saves to its own `results/QTable_<method>_<k>.txt` (`k = 1..copy_total`) to prevent silent overwrites, and `LoadQTable` falls back automatically to `results/QTable_<method>.txt` if the per-copy file does not exist yet.
+- A saved file is loaded **only if** its topology (`numStates`, `numPar`, parameter values per state within $10^{-9}$, `Qa.size()`, and action targets `Ai`) matches the current state space; otherwise the freshly initialized $\mathcal{U}(0.005, 0.01)$ Q-Table is kept safely.
 - On exit, `SaveQTable(S, st, method)` persists the learned Q-Table under `#pragma omp critical(qtable_io_lock)` **only when `qtable_save: 1`** (enabled by default).
 
 ---
@@ -60,9 +61,10 @@ $$Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \text{lf} \cdot \big(R + \text{df} \cdot 
 
 ### 2.1 Shared Perturbation & Key Operators (`ReflectKey`, `ShakeSolution`, `Blending`)
 
+- **`Xoshiro256pp` (`include/rkolib/core/rng.hpp`)**: Each thread owns a cache-line-aligned `Xoshiro256pp` engine (`sizeof(PaddedRng) == 64`, `SplitMix64`-seeded with `baseSeed + 1 + tid`) with inline 53-bit uniform `[0, 1)` (`nextUnit()`) and 32-bit multiply-shift integer `[a, b]` (`nextInt()`), satisfying `std::uniform_random_bit_generator`.
 - **`ReflectKey(double v)`**: Reflects out-of-bounds keys back into $[0, 1)$ (reducing modularly by period $2.0$ for $|v| > 10^6$), used by `ChaosLS`, `DE`, `PSO`, and `TS`.
 - **`ShakeSolution(s, betaMin, betaMax, n)`**: Perturbs $K = \min\{n, \lfloor \beta n \rfloor + 1\}$ keys using 5 uniformly sampled moves: *Random*, *Mirror* ($1 - r_i$), *Swap*, *Swap neighbor*, and **Block reversal** (reversing a contiguous segment of length $\ell \ge 2$ in the key-sorted permutation $\pi$, acting as 2-opt for sorting decoders).
-- **`Blending(s1, s2, factor, n)`**: Uniform crossover ($\rho = 0.5$) with optional complementation (`factor == -1`) and random-key mutation probability $\mu = 0.01$.
+- **`Blending(s1, s2, factor, n)`**: Uniform crossover ($\rho = 0.5$) with optional complementation (`factor == -1`) and random-key mutation probability $\mu = 0.01$, implemented with geometric skip ($\lfloor \ln u / \ln(1 - \mu) \rfloor$) and 64-bit bit-packed parent selection ($\approx \mu n + n/64$ RNG draws instead of $2n$).
 
 ### 2.2 Decoupled 4-Neighborhood `RVND`
 
@@ -77,7 +79,7 @@ $$Q(s_t, a_t) \leftarrow Q(s_t, a_t) + \text{lf} \cdot \big(R + \text{df} \cdot 
 
 ### 2.3 Time-Gated `NelderMeadSearch` Trigger & Feedback Injection
 
-Across all **13 search metaheuristics** (`SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `GA`, `PSO`, `DE`, `ACO`), `NelderMeadSearch` builds a 3-vertex simplex using two elite solutions sampled under `pool_lock` from `SOLVER_POOL`, initializes $\chi^{bb} = \chi^0$ (centroid via `Blending`), and iterates while `iter_count <= n && eval_count < n && !SOLVER_SHOULD_STOP`, returning $\chi^{bb}$ on single exit only if $f(\chi^{bb}) < f(\chi^{\text{orig}})$:
+Across all **15 search metaheuristics** (`SA`, `ILS`, `EILS`, `AILS-II`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `GA`, `PSO`, `DE`, `ACO`, `EDA`), `NelderMeadSearch` builds a 3-vertex simplex using two elite solutions sampled under `pool_lock` from `SOLVER_POOL`, initializes $\chi^{bb} = \chi^0$ (centroid via `Blending`), and iterates while `iter_count <= n && eval_count < n && !SOLVER_SHOULD_STOP`, returning $\chi^{bb}$ on single exit only if $f(\chi^{bb}) < f(\chi^{\text{orig}})$:
 
 ```cpp
 if (const double deltaT_NM = currentTime - lastNM_time;
@@ -90,8 +92,8 @@ if (const double deltaT_NM = currentTime - lastNM_time;
 
 - **Per-Iteration `improv = 0` Reset**: Every metaheuristic resets `improv = 0` at the top of each epoch/generation so `improv == 1` strictly reflects a fresh improvement even in offline mode.
 - **Population & Trajectory Feedback**:
-  - Trajectory MHs (`SA`, `ILS`, `VNS`, `GRASP`, `ALNS`, `TS`) apply `NelderMeadSearch` directly to the active working trajectory (`s` or `sCurrent`).
-  - Population/Swarm MHs (`GA`, `PSO`, `BRKGA`, `BRKGA-CS`, `DE`, `ACO`) refine the incumbent and replace the **worst** member (`PopNew` in `GA`/`DE`, `Pbest` in `PSO`, or `Pop[0]`/`T[0]` in `BRKGA`/`BRKGA-CS`/`ACO`).
+  - Trajectory MHs (`SA`, `ILS`, `EILS`, `AILS-II`, `VNS`, `GRASP`, `ALNS`, `TS`) apply `NelderMeadSearch` directly to the active working/reference trajectory (`s`, `sRef`, or `sBest`).
+  - Population/Swarm MHs (`GA`, `PSO`, `BRKGA`, `BRKGA-CS`, `DE`, `ACO`, `EDA`) refine the incumbent and replace `Pop[0]`/`T[0]` or the **worst** member (`PopNew` in `GA`/`DE`, `Pbest` in `PSO`).
 
 ---
 
@@ -155,6 +157,6 @@ $$d_i = w_i \cdot \max\!\left(0.0, \; \frac{f_i(x) - z^*_i}{\max(10^{-9}, \; z^{
 
 Every candidate submitted to `UpdatePoolSolutions` first undergoes a **lock-free atomic pre-filter** (exclusively for single-objective problems or Policy `0`): when the pool is full and $f(s) \ge f(\text{Pool}[P - 1])$ (`ctx.getWorstPoolOfv()`), the candidate returns immediately without acquiring `pool_lock`. Inside `#pragma omp critical(pool_lock)`, candidates must pass a **Global Guardian Filter** (`IsDuplicateOrDominated`) that rejects objective/OFV clones ($|\Delta| \le 10^{-9}$) and strictly Pareto-dominated solutions ($M > 1$). Accepted candidates update `SOLVER_POOL` (capacity $P = \text{sizePool}$ for $M=1$, or $P = 2 \cdot \text{sizePool}$ for $M > 1$) under one of three policies:
 
-- **`0` — Tactical Cosine Similarity Replacement (Default)**: If $f(s) < f(\text{Pool}[P-1])$, replaces the individual among **all** strictly worse pool solutions ($0 \le i < P$ with $f(\text{Pool}[i]) > f(s)$) that maximizes cosine similarity $\cos(s.\text{rk}, \text{Pool}[i].\text{rk})$, preserving diverse genetic structures.
+- **`0` — Bottom-Half Rank + Min-Max Cosine Similarity Replacement (`RKO v3b`, Default)**: If $f(s) < f(\text{Pool}[P-1])$, restricts replacement candidates to the **bottom half** $C = \{i \ge \lfloor P / 2 \rfloor : f(\text{Pool}[i]) > f(s)\}$ and replaces the candidate maximizing $\text{score}(i) = 0.5 \cdot \frac{(i + 1) - \lfloor P/2 \rfloor}{P - \lfloor P/2 \rfloor} + 0.5 \cdot \widetilde{\cos}(s.\text{rk}, \text{Pool}[i].\text{rk})$ (min-max rescaled cosine similarity over $C$), inserting $s$ in sorted position in $O(P)$ while preventing initial random solutions from lingering in the tail of the pool.
 - **`1` — NSGA-II Pareto Ranking & Crowding Distance**: Merges $\text{Pool} \cup \{s\}$, performs Fast Non-Dominated Sorting ($\mathcal{F}_1, \mathcal{F}_2, \dots$) and Crowding Distance assignment, and retains the top $P$ individuals (bypassing the lock-free scalar pre-filter so Rank-1 trade-offs are never dropped).
 - **`2` — Spatial Frontier Niche Geometry ($M \ge 2$)**: Projects solutions onto the chord connecting extreme Pareto anchors $(E_0, E_1)$, partitioning $[0, 1]$ into $K = 5$ niches of capacity $C = \lceil P / K \rceil$. Under-populated niches evict the worst orthogonal-distance point from overcrowded niches to fill gaps along the Pareto front.

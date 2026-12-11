@@ -12,14 +12,14 @@ This framework is built around a **Dynamic Plugin Architecture** that decouples 
 
 The framework is split into two major components:
 
-1. **The Core Engine (`rkosolver`)**: Manages OpenMP multi-threading, **15 registered metaheuristics** (14 active search/hybridization metaheuristics plus `MultiStart`), online Q-Learning parameter control with M/D/A adjacent topology and Q-Table persistence, multi-objective scalarization strategies with anti-drift re-scalarization, deterministic time-gated Nelder-Mead local search, and a thread-safe elite solution pool.
+1. **The Core Engine (`rkosolver`)**: Manages OpenMP multi-threading (supporting multiple independent copies per MH via `- EILS 3` / `- EDA: 2`), **17 registered metaheuristics** (16 active search/hybridization metaheuristics plus `MultiStart`), online Q-Learning parameter control with M/D/A adjacent topology and per-copy Q-Table persistence, multi-objective scalarization strategies with anti-drift re-scalarization, deterministic time-gated Nelder-Mead local search, `xoshiro256++` cache-aligned RNGs, and a thread-safe elite solution pool.
 2. **The Problem Plugins (`.so` / `.dll`)**: Independent shared libraries that implement the `IProblem` interface (Decoder and IO).
 
 ```mermaid
 flowchart LR
     CLI["CLI11 + YAML\n(config.yaml, param-*.yaml)"] --> Solver["RkoSolver\n(Central Orchestrator)"]
-    Solver --> Threads["OpenMP Search Threads\n15 Registered MHs + RVND / NM\nOnline Q-Learning"]
-    Solver --> Context["SolverContext (Singleton)\nElite Pool (SOLVER_POOL)\nCache-Aligned PaddedRng"]
+    Solver --> Threads["OpenMP Search Threads\n17 Registered MHs + RVND / NM\nOnline Q-Learning (Multi-Copy)"]
+    Solver --> Context["SolverContext (Singleton)\nElite Pool (SOLVER_POOL)\n64B Xoshiro256pp PaddedRng"]
     Threads <-->|"pool_lock"| Context
     Threads --> Eval["decodeSolution() + IScalarizer\n(Tchebycheff | WeightedSum | Gini | Lexicographic_MinMax)"]
     Context -->|"rescalarizePool()"| Eval
@@ -27,13 +27,14 @@ flowchart LR
 ```
 
 ### Key Features
-- **15 Registered Metaheuristics (`RKO v3`)**: `SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO`, `IPR`, and `MultiStart` (see [Metaheuristics Catalog](metaheuristics.md)).
-- **Online Q-Learning Parameter Control (`control_mode: 1`)**: Reinforcement learning engine using $O(|\mathcal{S}| \cdot m)$ adjacent M/D/A action topology, **universal binary reward** $R \in \{0, 1\}$, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), uniform exploration floor ($\varepsilon_{\min} = 0.1$), floating-point cycle duration (`double cycleTime`), and conditional Q-Table persistence (`qtable_load: 0`, `qtable_save: 1` by default).
+- **17 Registered Metaheuristics (`RKO v3b`)**: `SA`, `ILS`, `EILS`, `AILS-II`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO`, `EDA`, `IPR`, and `MultiStart` (see [Metaheuristics Catalog](metaheuristics.md)).
+- **Multi-Copy Parallel Execution (`config.yaml`)**: Launch multiple independent threads of any metaheuristic (with distinct `SplitMix64`-seeded `xoshiro256++` streams cooperating via the elite pool) using `- EILS 3`, `- EDA: 2`, or repeated entries.
+- **Online Q-Learning Parameter Control (`control_mode: 1`)**: Reinforcement learning engine using $O(|\mathcal{S}| \cdot m)$ adjacent M/D/A action topology, **universal binary reward** $R \in \{0, 1\}$, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), uniform exploration floor ($\varepsilon_{\min} = 0.1$), floating-point cycle duration (`double cycleTime`), and conditional per-copy Q-Table persistence (`qtable_load: 0`, `qtable_save: 1` by default).
 - **Shortened Final Cycles & Global `steady_clock` Deadline**: Cycles run for $T_c = \min\{r \cdot T_{\max}, T_{\max} - \text{elapsed}\}$, and `SOLVER_SHOULD_STOP` checks both the cooperative stop flag and the global cycle deadline inside all local searches and `NelderMeadSearch`.
-- **4-Neighborhood `RVND` & Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS` ($M = \min\{n(n-1)/2, 20n\}$), `InvertLS`, `FareyLS`, and `ChaosLS` (Lorenz + logistic map, $18n$ moves) with a 20-exploration cap, while `NelderMeadSearch` (`it <= n && ev < n`) is triggered across all **13 search metaheuristics** via `tau_min_nm` and `tau_max_nm`.
+- **4-Neighborhood `RVND`, Geometric `Blending` & Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS` ($M = \min\{n(n-1)/2, 20n\}$), `InvertLS`, `FareyLS`, and `ChaosLS` (Lorenz + logistic map, $18n$ moves) with a 20-exploration cap; `Blending` uses geometric skip ($\mu=0.01$) + 64-bit bit-packed draws ($\rho=0.5$); `NelderMeadSearch` (`it <= n && ev < n`) is triggered across all **15 search metaheuristics** via `tau_min_nm` and `tau_max_nm`.
 - **Implicit Path-Relinking (`IPR`) with 6 Strategies**: Contiguous block coverage ($\lceil \alpha_b n \rceil$) supporting `One-way`, `Back-and-Forth`, `Mixed`, `GRAPR`, `Truncated`, and `External` trajectories, YAML-configurable and tuned online by an 18-state Q-Learning controller.
 - **Multi-Objective Optimization & Anti-Drift Sync**: Native support for single- and multi-objective problems with `Tchebycheff`, `WeightedSum`, Ideal/Nadir-normalized `Gini_Coefficient`, and `Lexicographic_MinMax` scalarizers, plus automatic pool re-scalarization whenever reference points shift.
-- **Lock-Free Elite Pool Filter & Three Diversity Policies (`poolUpdateMethod`)**: Lock-free atomic pre-filtering (`worstPoolOfv_`) for single-objective / Policy `0` before `pool_lock`, full-pool Cosine Similarity replacement (`0`), NSGA-II non-dominated sorting & crowding distance (`1`), and Spatial Frontier Niche Geometry (`2`).
+- **Lock-Free Elite Pool Filter & Three Diversity Policies (`poolUpdateMethod`)**: Lock-free atomic pre-filtering (`worstPoolOfv_`) for single-objective / Policy `0` before `pool_lock`, Bottom-Half Rank + Min-Max Cosine Similarity replacement (`0`), NSGA-II non-dominated sorting & crowding distance (`1`), and Spatial Frontier Niche Geometry (`2`).
 - **Modern C++20 HPC Engineering & Exception Safety**: Modular `SolverConfig`/`SolverState` separation, header-only `rkolib::core::RkoSolverException` hierarchy, `std::bit_cast` symbol loading, `<ranges>`, `std::span`, `std::string_view`, `std::filesystem::path`, `[[nodiscard]]`, and zero compiler warnings under `-Wall -Wextra`.
 
 ---
@@ -89,7 +90,7 @@ Default configuration (`config/yaml/param-*.yaml`) and output paths (`results/`)
 | `results/Solutions_RKO.txt` | Detailed record of the global best solution, originating MH, raw `objs`, and random-key vector `rk`. |
 | `results/Pool_Solutions_RKO.txt` | Full elite pool dump (`OFV`, originating `MH`, relative `Best time`, `Objs`, `RK`). |
 | `results/Convergence_Log.csv` | Timestamped incumbent improvement trajectory across runs. |
-| `results/QTable_<method>.txt` | Persisted Q-Table per metaheuristic when `control_mode: 1` and `qtable_save: 1` (reloaded only when `qtable_load: 1` and parameter grids match within $10^{-9}$). |
+| `results/QTable_<method>.txt` (or `QTable_<method>_<k>.txt`) | Persisted Q-Table per metaheuristic (or per copy `k` when multiple copies of the same MH run in parallel) when `control_mode: 1` and `qtable_save: 1`; `qtable_load: 1` falls back automatically to `QTable_<method>.txt` if per-copy files do not exist yet and validates parameter grids within $10^{-9}$. |
 
 ---
 
@@ -112,6 +113,11 @@ metaheuristics:
   - TS
   - ACO
   - EILS
+  - EDA
+  - AILS-II
+  # Multi-copy examples:
+  # - EILS 3    (3 independent threads of EILS)
+  # - EDA: 2    (2 independent threads of EDA)
 
 # General Execution Settings
 execution_settings:
@@ -211,13 +217,13 @@ make plugin PROB=myproblem
 ## Parallel Execution & Synchronization
 
 - **OpenMP Thread Allocation**: Each selected metaheuristic executes independently in its own OpenMP thread alongside a dedicated reference-point and time-monitoring thread.
-- **False-Sharing Protection (`PaddedRng`)**: Per-thread `std::mt19937` engines are 64-byte cache-line aligned (`alignas(64)`) in `SolverContext` to prevent L1/L2 cache contention.
+- **False-Sharing Protection (`PaddedRng`)**: Per-thread `Xoshiro256pp` engines (32-byte state, `SplitMix64`-seeded with `baseSeed + 1 + tid`) fit inside a single 64-byte cache line (`alignas(64)`, `sizeof(PaddedRng) == 64`) in `SolverContext` to prevent L1/L2 cache contention.
 - **Dedicated Acyclic Critical Sections**:
   - `#pragma omp critical(pool_lock)` protects all reads/writes to `SOLVER_POOL` (`CreatePoolSolutions`, `UpdatePoolSolutions`, `NelderMeadSearch`, `IPR`, and `rescalarizePool`).
   - `#pragma omp critical(scalarization_lock)` protects dynamic updates to `idealPoint_`, `nadirPoint_`, and scalarizer invocations inside `decodeSolution`.
   - `#pragma omp critical(qtable_io_lock)` serializes `SaveQTable` and `LoadQTable` file access.
 
-For deep dives into Q-Learning, Nelder-Mead/`RVND`, `IPR`, scalarization mathematics, and all 15 metaheuristics, see [Algorithms & Control](algorithms.md), [Metaheuristics Catalog](metaheuristics.md), and the full [LaTeX Technical Manual](rko_solver_manual.tex).
+For deep dives into Q-Learning, Nelder-Mead/`RVND`, `IPR`, scalarization mathematics, and all 17 metaheuristics, see [Algorithms & Control](algorithms.md), [Metaheuristics Catalog](metaheuristics.md), the [LaTeX Technical Manual (PT-BR)](rko_solver_manual.tex), and the [RKO-Multi-3.0 Academic Documentation (EN)](rko_multi_3_0_documentation.tex).
 
 ---
 

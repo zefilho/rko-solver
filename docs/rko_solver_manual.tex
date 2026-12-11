@@ -112,7 +112,7 @@
 \maketitle
 
 \begin{abstract}
-Este documento apresenta a especificação matemática, algorítmica e de engenharia de software da versão moderna em \textbf{C++20} do framework \textbf{Random-Key Optimizer (\texttt{rko-solver})} alinhada integralmente à especificação \textbf{RKO v3}. O sistema desacopla completamente o motor de otimização contínua em $[0,1)^n$ da lógica específica de cada problema combinatório por meio de \emph{plugins dinâmicos} (\texttt{.so}/\texttt{.dll}). São detalhados: (i) o modelo de concorrência assíncrona em OpenMP com ciclos de orçamento encurtado ($T_c = \min\{r T_{\max}, T_{\max} - \text{elapsed}\}$), \emph{deadline} global em \texttt{steady\_clock}, geradores livres de \emph{false sharing} (\texttt{PaddedRng}) e seções críticas dedicadas; (ii) o núcleo de avaliação multiobjetivo com atualização dinâmica dos pontos Ideal e Nadir, re-escalarização atômica anti-\emph{drift} e quatro estratégias de escalarização (\emph{Tchebycheff}, \emph{Soma Ponderada}, \emph{Coeficiente de Gini Normalizado} e \emph{Lexicographic Min-Max}); (iii) o gerenciamento do pool cooperativo de elite com pré-filtro atômico \emph{lock-free} e três políticas de diversidade (\emph{Similaridade de Cosseno}, \emph{NSGA-II} e \emph{Geometria Espacial de Nichos}); (iv) os operadores compartilhados v3 (\texttt{ReflectKey}, \texttt{ShakeSolution} com 5 movimentos, \texttt{Blending} com $\mu=0.01$), a busca local \texttt{RVND} com 4 vizinhanças (incluindo \texttt{ChaosLS} e \texttt{SwapLS} linear $20n$, teto de 20 explorações) e o gatilho temporal determinístico para \texttt{NelderMeadSearch} ($\text{it} \le n \land \text{ev} < n$); (v) o controlador online por \emph{Q-Learning} padronizado com recompensa binária universal $R \in \{0, 1\}$, $\varepsilon_{\min} = 0.1$, \texttt{double cycleTime} e persistência condicional (\texttt{qtable\_load}/\texttt{qtable\_save}); e (vi) o catálogo completo das \textbf{15 meta-heurísticas} registradas (\textbf{14 ativas} em \texttt{config.yaml} mais \texttt{MultiStart}), incluindo o novo \texttt{ALNS}, \texttt{SA} com temperatura relativa, \texttt{TS} com 5 movimentos adaptativos, \texttt{EILS}, \texttt{GRASP}, \texttt{IPR}, \texttt{BRKGA}/\texttt{BRKGA-CS}, \texttt{GA}, \texttt{DE}, \texttt{PSO} e $\text{ACO}_{\mathbb{R}}$.
+Este documento apresenta a especificação matemática, algorítmica e de engenharia de software da versão moderna em \textbf{C++20} do framework \textbf{Random-Key Optimizer (\texttt{rko-solver})} alinhada integralmente à especificação \textbf{RKO v3b}. O sistema desacopla completamente o motor de otimização contínua em $[0,1)^n$ da lógica específica de cada problema combinatório por meio de \emph{plugins dinâmicos} (\texttt{.so}/\texttt{.dll}). São detalhados: (i) o modelo de concorrência assíncrona em OpenMP com suporte a múltiplas cópias paralelas da mesma meta-heurística (\texttt{- EILS 3}, \texttt{- EDA: 2}), ciclos de orçamento encurtado ($T_c = \min\{r T_{\max}, T_{\max} - \text{elapsed}\}$), \emph{deadline} global em \texttt{steady\_clock}, geradores \texttt{Xoshiro256pp} em linha única de cache (\texttt{sizeof(PaddedRng) == 64}) e seções críticas dedicadas; (ii) o núcleo de avaliação multiobjetivo com atualização dinâmica dos pontos Ideal e Nadir, re-escalarização atômica anti-\emph{drift} e quatro estratégias de escalarização (\emph{Tchebycheff}, \emph{Soma Ponderada}, \emph{Coeficiente de Gini Normalizado} e \emph{Lexicographic Min-Max}); (iii) o gerenciamento do pool cooperativo de elite com pré-filtro atômico \emph{lock-free} e três políticas de diversidade (\emph{Cosseno na Metade Inferior com Rank + Similaridade Min-Max}, \emph{NSGA-II} e \emph{Geometria Espacial de Nichos}); (iv) os operadores compartilhados v3b (\texttt{ReflectKey}, \texttt{ShakeSolution} com 5 movimentos, \texttt{Blending} geométrico/\emph{bit-packed} com $\mu=0.01$), a busca local \texttt{RVND} com 4 vizinhanças (incluindo \texttt{ChaosLS} e \texttt{SwapLS} linear $20n$, teto de 20 explorações) e o gatilho temporal determinístico para \texttt{NelderMeadSearch} ($\text{it} \le n \land \text{ev} < n$); (v) o controlador online por \emph{Q-Learning} padronizado com recompensa binária universal $R \in \{0, 1\}$, $\varepsilon_{\min} = 0.1$, \texttt{double cycleTime} e persistência condicional por cópia (\texttt{qtable\_load}/\texttt{qtable\_save}); e (vi) o catálogo completo das \textbf{17 meta-heurísticas} registradas (\textbf{16 ativas} em \texttt{config.yaml} mais \texttt{MultiStart}), incluindo \texttt{EDA}, \texttt{AILS-II}, \texttt{ALNS}, \texttt{SA} com temperatura relativa, \texttt{TS} com 5 movimentos adaptativos, \texttt{EILS}, \texttt{GRASP}, \texttt{IPR}, \texttt{BRKGA}/\texttt{BRKGA-CS}, \texttt{GA}, \texttt{DE}, \texttt{PSO} e $\text{ACO}_{\mathbb{R}}$.
 \end{abstract}
 
 \tableofcontents
@@ -129,7 +129,7 @@ O paradigma \textbf{Random-Key Optimizer (RKO)}~\cite{chaves2025rko,bean1994rkga
 
 Diferentemente de implementações monolíticas em que cada novo problema exige recompilar todo o solver, o \texttt{rko-solver} divide o sistema em dois binários independentes:
 \begin{enumerate}[leftmargin=*]
-  \item \textbf{Motor Central (\texttt{rkosolver} + \texttt{librkolib.a})}: Compilado uma única vez em C++20. Gerencia leitura de parâmetros YAML/CLI, threads OpenMP, 15 meta-heurísticas registradas independentes do problema (14 ativas por padrão no \texttt{config.yaml} mais \texttt{MultiStart}), buscas locais no espaço $[0,1)^n$, escalarização multiobjetivo, Q-Learning e exportação de resultados.
+  \item \textbf{Motor Central (\texttt{rkosolver} + \texttt{librkolib.a})}: Compilado uma única vez em C++20. Gerencia leitura de parâmetros YAML/CLI (incluindo múltiplas cópias paralelas por MH via \texttt{- EILS 3} ou \texttt{- EDA: 2}), threads OpenMP, 17 meta-heurísticas registradas independentes do problema (16 ativas por padrão no \texttt{config.yaml} mais \texttt{MultiStart}), buscas locais no espaço $[0,1)^n$, escalarização multiobjetivo, Q-Learning e exportação de resultados.
   \item \textbf{Plugin do Problema (\texttt{.so} no Linux / \texttt{.dll} no Windows)}: Biblioteca compartilhada carregada em tempo de execução via \texttt{dlopen}/\texttt{dlsym} (com conversão segura de símbolos via \texttt{std::bit\_cast} em C++20) ou \texttt{LoadLibrary}/\texttt{GetProcAddress}, implementando a interface abstrata \texttt{rkolib::core::IProblem}.
 \end{enumerate}
 
@@ -213,15 +213,16 @@ Para tratamento de erros com segurança de tipos e sem acoplar os plugins dinâm
 
 Em uma rodada de otimização (\texttt{RkoSolver::executeSingleRun}), o solver instancia uma região paralela OpenMP com $K + 1$ threads, onde $K$ é o número de meta-heurísticas ativas no arquivo \texttt{config.yaml} e $1$ thread adicional executa o monitoramento temporal e a consolidação periódica dos pontos de referência multiobjetivo.
 
-\subsection{Eliminação de \emph{False Sharing} com \texttt{PaddedRng}}
+\subsection{Eliminação de \emph{False Sharing} com \texttt{Xoshiro256pp} e \texttt{PaddedRng}}
 
-Como todas as $K$ meta-heurísticas sorteiam milhões de números pseudoaleatórios por segundo para mutações, cruzamentos e buscas locais, compartilhar um único \texttt{std::mt19937} causaria contenção severa de lock, enquanto armazenar um \texttt{std::vector<std::mt19937>} contíguo causaria \emph{false sharing} entre linhas de cache L1/L2 da CPU (tipicamente de 64 bytes). O \texttt{SolverContext} resolve ambos os problemas alinhando cada motor Mersenne Twister em sua própria linha de cache:
-\begin{lstlisting}[language=C++, caption={Gerador isolado e alinhado em linha de cache de 64 bytes (\texttt{context.hpp}).}]
+Como todas as $K$ threads sorteiam milhões de números pseudoaleatórios por segundo para mutações, cruzamentos e buscas locais, o \texttt{rko-solver} substitui o \texttt{std::mt19937} (2.500 bytes/thread) pelo motor \texttt{Xoshiro256pp}~\cite{blackman2021xoshiro} (\texttt{include/rkolib/core/rng.hpp}, estado de 32 bytes compatível com \texttt{std::uniform\_random\_bit\_generator}), que cabe integralmente em uma \textbf{única linha de cache de 64 bytes} eliminando \emph{false sharing}:
+\begin{lstlisting}[language=C++, caption={Gerador \texttt{Xoshiro256pp} alinhado em linha única de cache de 64 bytes (\texttt{context.hpp}).}]
 struct alignas(64) PaddedRng {
-    std::mt19937 engine;
+    Xoshiro256pp engine;
 };
+static_assert(sizeof(PaddedRng) == 64);
 \end{lstlisting}
-No início de cada rodada, \texttt{executeRun} calcula a semente base (\texttt{seed + runIndex * 1000003U} quando \texttt{seed != 0}, ou relógio monotônico quando \texttt{seed == 0}), e \texttt{setSeed(baseSeed, min\_threads)} pré-aloca o vetor \texttt{rngs\_} inicializando cada \texttt{engine} com semente espaçada por multiplicador primo (\texttt{baseSeed + i * 104729}). No início de cada ciclo paralelo (\texttt{executeParallelMethods}), o bloco \texttt{\#pragma omp single} define o orçamento efetivo encurtado $T_c = \min\{r \cdot T_{\max},\; T_{\max} - \text{elapsed}\}$ via \texttt{ctx.setCycleBudget(now, Tc)}; tanto \texttt{get\_time\_in\_seconds()} quanto \texttt{SOLVER\_SHOULD\_STOP} consultam \texttt{std::chrono::steady\_clock}, interrompendo prontamente buscas locais longas ao atingir o \emph{deadline} global.
+No início de cada rodada, \texttt{executeRun} calcula a semente base (\texttt{seed + runIndex * 1000003U} quando \texttt{seed != 0}, ou relógio monotônico quando \texttt{seed == 0}), e \texttt{setSeed(baseSeed, min\_threads)} inicializa cada thread $i$ com \texttt{baseSeed + 1 + i} expandido por \texttt{SplitMix64}. Os sorteios \texttt{randomico} (53 bits superiores $\times 2^{-53}$) e \texttt{irandomico} (\emph{multiply-shift} de 32 bits sem divisão) são \texttt{inline noexcept}. O parser de \texttt{metaheuristics:} suporta também múltiplas cópias independentes da mesma MH (\texttt{- EILS 3}, \texttt{- EDA: 2} ou entradas repetidas), atribuindo a cada thread um \texttt{ThreadCopyInfo} (\texttt{copy\_index}/\texttt{copy\_total}) e semente própria. No início de cada ciclo paralelo (\texttt{executeParallelMethods}), o bloco \texttt{\#pragma omp single} define o orçamento efetivo encurtado $T_c = \min\{r \cdot T_{\max},\; T_{\max} - \text{elapsed}\}$ via \texttt{ctx.setCycleBudget(now, Tc)}; tanto \texttt{get\_time\_in\_seconds()} quanto \texttt{SOLVER\_SHOULD\_STOP} consultam \texttt{std::chrono::steady\_clock}, interrompendo prontamente buscas locais longas ao atingir o \emph{deadline} global.
 
 \subsection{Protocolo de Seções Críticas Nomeadas}
 
@@ -357,13 +358,16 @@ Ao receber uma candidata $\mathbf{s}$, \texttt{UpdatePoolSolutions} executa prim
 
 Se aprovada, $\mathbf{s}$ recebe \texttt{s.best\_time} relativo ao início da rodada e \texttt{s.nameMH}, sendo avaliada conforme \texttt{poolUpdateMethod} (atualizando ao final \texttt{ctx.refreshPoolAtomics(pool\_size)}):
 
-\paragraph{Método 0 --- Substituição Tática por Similaridade de Cosseno (Padrão / Mono-Objetivo):}
-Se $s.\text{ofv} < \text{Pool}[P-1].\text{ofv}$, em vez de simplesmente descartar a última posição, o solver protege a diversidade genética procurando entre \textbf{todas} as soluções do pool estritamente piores que $\mathbf{s}$ ($0 \le i < P$ com $\text{Pool}[i].\text{ofv} > s.\text{ofv}$) o indivíduo mais similar no espaço de chaves aleatórias:
+\paragraph{Método 0 --- Substituição Tática na Metade Inferior com Rank + Similaridade de Cosseno (\texttt{RKO v3b}, Padrão / Mono-Objetivo):}
+Se $s.\text{ofv} < \text{Pool}[P-1].\text{ofv}$, para proteger a metade superior e evitar que soluções aleatórias iniciais fiquem presas na cauda do pool, restringe-se o conjunto de candidatos à \textbf{metade inferior} $C = \{i \in \{\lfloor P/2 \rfloor, \dots, P-1\} : \text{Pool}[i].\text{ofv} > s.\text{ofv}\}$, reescalonando a similaridade de cosseno $\widetilde{\cos}(i) \in [0, 1]$ (min-max sobre $C$) e selecionando:
 \begin{equation}
-  i^* = \arg\max_{\substack{0 \le i < P \\ \text{Pool}[i].\text{ofv} > s.\text{ofv}}}
-  \frac{\langle \mathbf{s}.\text{rk},\; \text{Pool}[i].\text{rk} \rangle}{\|\mathbf{s}.\text{rk}\|_2 \, \|\text{Pool}[i].\text{rk}\|_2},
+  i^* = \arg\max_{i \in C}
+  \left(
+    0.5\,\frac{(i + 1) - \lfloor P/2 \rfloor}{P - \lfloor P/2 \rfloor}
+    + 0.5\,\widetilde{\cos}(\mathbf{s}.\text{rk},\; \text{Pool}[i].\text{rk})
+  \right),
 \end{equation}
-substituindo $\text{Pool}[i^*] \leftarrow \mathbf{s}$ e reordenando o pool por \texttt{ofv}.
+removendo $\text{Pool}[i^*]$ e inserindo $\mathbf{s}$ em sua posição ordenada em $O(P)$ sem alocações dinâmicas.
 
 \paragraph{Método 1 --- Classificação de Pareto NSGA-II~\cite{deb2002nsgaii}:}
 Forma a população combinada $\mathcal{C} = \text{Pool} \cup \{\mathbf{s}\}$ de tamanho $P+1$, executa o \emph{Fast Non-Dominated Sort} em fronteiras $\mathcal{F}_1, \mathcal{F}_2, \dots$, calcula a \emph{Crowding Distance} ($\text{cd}_i$, preservando os extremos de cada objetivo com $\text{cd} = \infty$) e retém os $P$ melhores segundo a ordem $(r_a < r_b) \lor (r_a = r_b \land \text{cd}_a > \text{cd}_b)$.
@@ -399,7 +403,7 @@ Todas as meta-heurísticas compartilham um conjunto unificado de operadores cont
 \begin{itemize}[leftmargin=*]
   \item \textbf{\texttt{ReflectKey(double v)}}: Utilitário \texttt{inline noexcept} que reflete chaves fora de $[0, 1)$ de volta ao hipercubo semiaberto (reduzindo módulo período $2.0$ se $|v| > 10^6$), utilizado por \texttt{ChaosLS}, \texttt{DE}, \texttt{PSO} e \texttt{TS}.
   \item \textbf{\texttt{ShakeSolution(s, betaMin, betaMax, n)}}: Calcula $K = \min\{n,\; \lfloor \beta n \rfloor + 1\}$ com $\beta \sim \mathcal{U}(\beta_{\min}, \beta_{\max})$ e aplica até $K$ modificações sorteadas uniformemente entre \textbf{5 movimentos}: (1) reamostragem aleatória $x_i \leftarrow \mathcal{U}(0,1)$; (2) espelhamento $x_i \leftarrow 1 - x_i$; (3) troca (\emph{swap}) $x_i \leftrightarrow x_j$; (4) troca adjacente $x_i \leftrightarrow x_{i+1}$; e (5) \textbf{\emph{Block reversal}} sobre a permutação ordenada das chaves $\pi$, revertendo um bloco de comprimento $\ell \in [2, \max(2, K - k)]$ (movimento 2-opt para decodificadores por ordenação).
-  \item \textbf{\texttt{Blending($\mathbf{s}^{(1)}, \mathbf{s}^{(2)}$, factor, n)}}: Combina duas soluções chave a chave: com probabilidade $\mu = 0.01$ (Tabela 4 da v3) aplica mutação $\mathcal{U}(0,1)$; caso contrário, com probabilidade $\rho = 0.5$ herda $s^{(1)}_j$, e nos outros $50\%$ atribui $s^{(2)}_j$ (se $\text{factor} = 1$) ou o reflexo complementar $\text{clamp}(1.0 - s^{(2)}_j,\, 0,\, 0.9999999)$ (se $\text{factor} = -1$).
+  \item \textbf{\texttt{Blending($\mathbf{s}^{(1)}, \mathbf{s}^{(2)}$, factor, n)}}: Combina duas soluções chave a chave com probabilidade de mutação $\mu = 0.01$ e herança $\rho = 0.5$ (ou reflexo complementar $\text{clamp}(1.0 - s^{(2)}_j,\, 0,\, 0.9999999)$ quando $\text{factor} = -1$), implementada na v3b com salto geométrico ($\lfloor \ln u / \ln(1-\mu) \rfloor$) e extração de 1 bit por chave a partir de palavras de 64 bits do \texttt{Xoshiro256pp} ($\approx \mu n + n/64$ sorteios em vez de $2n$).
 \end{itemize}
 
 \subsection{Busca em Vizinhança Variável Randomizada (\texttt{RVND}) com 4 Vizinhanças}
@@ -422,7 +426,7 @@ No \texttt{RVND}, a lista $\text{NSL} = \{1, 2, 3, 4\}$ (\texttt{SWAP}, \texttt{
 
 O método \texttt{NelderMeadSearch($\mathbf{x}_1$, solver)} constrói um simplex de 3 vértices $(\mathbf{x}_1, \mathbf{x}_2, \mathbf{x}_3)$ sorteando $\mathbf{x}_2$ e $\mathbf{x}_3$ do \texttt{SOLVER\_POOL} (sob \texttt{pool\_lock}), ordena $f(\mathbf{x}_1) \le f(\mathbf{x}_2) \le f(\mathbf{x}_3)$, gera o centroide $\mathbf{x}_0 = \text{Blending}(\mathbf{x}_1, \mathbf{x}_2, +1)$ definindo $\mathbf{x}_{\text{best}} \leftarrow \mathbf{x}_0$, e executa enquanto \texttt{iter\_count <= n \&\& eval\_count < n \&\& !SOLVER\_SHOULD\_STOP} usando \emph{Reflexão}, \emph{Expansão}, \emph{Contração} e \emph{Shrink}. Na saída única, retorna $\mathbf{x}_1 \leftarrow \mathbf{x}_{\text{best}}$ somente se $f(\mathbf{x}_{\text{best}}) < f(\mathbf{x}_1^{\text{orig}})$, preservando $\mathbf{x}_1^{\text{orig}}$ caso contrário.
 
-Para equilibrar intensificação e orçamento de tempo, todas as \textbf{13 meta-heurísticas de busca} (\texttt{SA}, \texttt{ILS}, \texttt{EILS}, \texttt{VNS}, \texttt{GRASP}, \texttt{ALNS}, \texttt{TS}, \texttt{BRKGA}, \texttt{BRKGA-CS}, \texttt{GA}, \texttt{PSO}, \texttt{DE} e \texttt{ACO}) acionam o \texttt{NelderMeadSearch} por meio do \textbf{gatilho determinístico baseado em tempo}:
+Para equilibrar intensificação e orçamento de tempo, todas as \textbf{15 meta-heurísticas de busca} (\texttt{SA}, \texttt{ILS}, \texttt{EILS}, \texttt{AILS-II}, \texttt{VNS}, \texttt{GRASP}, \texttt{ALNS}, \texttt{TS}, \texttt{BRKGA}, \texttt{BRKGA-CS}, \texttt{GA}, \texttt{PSO}, \texttt{DE}, \texttt{ACO} e \texttt{EDA}) acionam o \texttt{NelderMeadSearch} por meio do \textbf{gatilho determinístico baseado em tempo}:
 \begin{equation}
   \text{Disparar NM} \iff
   \big(\text{improv} = 1 \;\land\; \Delta t_{\text{NM}} \ge \tau_{\min} T_{\max}\big)
@@ -556,7 +560,7 @@ A manutenção de $\text{maxQ}(s_t)$ e $\text{maxA}(s_t)$ é feita de forma cond
   \item \texttt{else if (at == S[st].maxA)}, \textbf{somente} quando a ação que detinha o máximo sofre redução de valor é que \texttt{UpdateMaxQ(S, st)} varre \texttt{S[st].Qa} em $O(|\text{Ai}|)$.
 \end{itemize}
 
-A persistência em \texttt{results/QTable\_<method>.txt} é controlada explicitamente pelas flags \texttt{qtable\_load} (padrão \texttt{0}, preservando independência estatística entre execuções) e \texttt{qtable\_save} (padrão \texttt{1}). Quando \texttt{qtable\_load == 1}, \texttt{LoadQTable} valida integralmente \texttt{numStates}, \texttt{numPar}, \texttt{Qa.size()}, todos os vetores \texttt{par} ($|\Delta| \le 10^{-9}$) e todos os alvos \texttt{Ai} antes de sobrescrever \texttt{S}, mantendo a tabela inicial $\mathcal{U}(0.005, 0.01)$ caso haja divergência de configuração.
+A persistência em \texttt{results/QTable\_<method>.txt} (ou por cópia em \texttt{results/QTable\_<method>\_<k>.txt} quando múltiplas cópias paralelas da mesma MH estão ativas, evitando sobrescrita entre threads) é controlada explicitamente pelas flags \texttt{qtable\_load} (padrão \texttt{0}, preservando independência estatística entre execuções) e \texttt{qtable\_save} (padrão \texttt{1}). Quando \texttt{qtable\_load == 1}, \texttt{LoadQTable} tenta primeiro o arquivo da cópia (fazendo \emph{fallback} automático para \texttt{QTable\_<method>.txt}) e valida integralmente \texttt{numStates}, \texttt{numPar}, \texttt{Qa.size()}, todos os vetores \texttt{par} ($|\Delta| \le 10^{-9}$) e todos os alvos \texttt{Ai} antes de sobrescrever \texttt{S}, mantendo a tabela inicial $\mathcal{U}(0.005, 0.01)$ caso haja divergência de configuração.
 
 \begin{exemplobox}{Ciclo Completo do Q-Learning no ILS ($3 \times 3 = 9$ Estados)}
 Em \texttt{config/yaml/param-online.yaml}, o \texttt{ILS} define $P_0 = \beta_{\min} \in \{0.05, 0.10, 0.15\}$ ($n_0=3$) e $P_1 = \beta_{\max} \in \{0.15, 0.20, 0.25\}$ ($n_1=3$), gerando $|\mathcal{S}| = 9$ estados com $\text{stride} = [9/3,\; 9/9] = [3,\; 1]$:
@@ -573,11 +577,11 @@ Em \texttt{config/yaml/param-online.yaml}, o \texttt{ILS} define $P_0 = \beta_{\
 \end{exemplobox}
 
 % =============================================================================
-\section{Catálogo Detalhado das 15 Meta-Heurísticas Integradas}
+\section{Catálogo Detalhado das 17 Meta-Heurísticas Integradas}
 \label{sec:metaheuristicas}
 % =============================================================================
 
-Todas as meta-heurísticas residem em \texttt{src/mh/} e seguem a assinatura uniforme \texttt{void MH(const TRunData \&runData, RkoSolver \&solver)}. Descrevemos a seguir cada uma das \textbf{15 meta-heurísticas} registradas em \texttt{RkoSolver::initializeRegistry()}.
+Todas as meta-heurísticas residem em \texttt{src/mh/} e seguem a assinatura uniforme \texttt{void MH(const TRunData \&runData, RkoSolver \&solver)}. Descrevemos a seguir cada uma das \textbf{17 meta-heurísticas} registradas em \texttt{RkoSolver::initializeRegistry()}.
 
 \subsection{Meta-Heurísticas Baseadas em Trajetória e Vizinhança}
 
@@ -633,6 +637,9 @@ O ciclo inicia em $\ell = 0$ (\texttt{numFail = 0}). Se 3 tentativas consecutiva
 \end{itemize}
 \end{exemplobox}
 
+\paragraph{8. Adaptive Iterated Local Search II (\texttt{AILS-II} --- \texttt{src/mh/ails2.cpp})~\cite{maximo2024ails2}:}
+Controla 3 parâmetros ($d_\beta, \eta, \gamma$; 18 estados online, alias \texttt{AILS2}) com 1 decisão de Q-Learning por janela de $\gamma$ iterações. A cada iteração escolhe uniformemente entre \textbf{3 operadores adaptativos} ($\boldsymbol{\omega}_0 = (0.10, 0.08, 0.10)$, $\omega_h \in [0.01, 0.50]$, $k = \min(n, \max(2, \operatorname{round}(\omega_h n)))$): \texttt{Block} (bloco circular em $\pi(\chi^{\text{ref}})$: $50\%$ reset aleatório, $25\%$ reversão, $25\%$ embaralhamento), \texttt{Scatter} ($k$ chaves aleatórias distintas) e \texttt{Swaps} ($k$ trocas), seguido de \texttt{RVND}. Mede a distância de adjacências quebradas $d(\chi^{\text{ref}}, \chi'') \in [0, 1]$ em $O(n \log n)$ e ajusta $\omega_h$ a cada $\gamma$ usos rumo a $d_\beta$. Aceita $\chi^{\text{ref}} \leftarrow \chi''$ quando $f(\chi'') \le f(\chi^{\text{best}}) + \eta\max(0, \bar{f} - f(\chi^{\text{best}}))$ (atualizando $\bar{f} \leftarrow 0.5\bar{f} + 0.5\bar{f}_{\text{win}}$), aplica \texttt{NelderMeadSearch($\chi^{\text{ref}}$)} e reinicia $\chi^{\text{ref}}$ a partir do \texttt{SOLVER\_POOL} após 5 janelas consecutivas sem melhoria.
+
 \subsection{Meta-Heurísticas Populacionais, Evolutivas e de Enxame}
 
 \paragraph{8. Biased Random-Key Genetic Algorithm (\texttt{BRKGA} --- \texttt{src/mh/brkga.cpp})~\cite{goncalves2011brkga}:}
@@ -673,6 +680,9 @@ Amostra cada coordenada $d$ de $\mathcal{N}(s_{l,d}, \sigma_d^2)$ com piso $\sig
   \sigma_d = \max\!\left(10^{-3},\; \xi \sum_{\substack{e=1 \\ e \ne l}}^{k} \frac{|s_{e,d} - s_{l,d}|}{k - 1}\right).
 \end{equation}
 Aplica \texttt{RVND} na \textbf{melhor formiga} da geração antes de fundir as $m$ soluções em $T$, retendo as $k$ melhores, e aciona \texttt{NelderMeadSearch} sobre $T[0]$.
+
+\paragraph{15. Estimation of Distribution Algorithm (\texttt{EDA} --- \texttt{src/mh/eda.cpp})~\cite{tsutsui2002ehbsa}:}
+Adapta o \emph{Edge Histogram-Based Sampling Algorithm with Template} (\texttt{EHBSA/WT}) ao espaço de chaves aleatórias, controlando 4 parâmetros ($p, \text{cut}, \alpha, \varepsilon$; 24 estados online) por geração. Mantém um histograma esparso \texttt{adj[u]} em memória $O(n)$ (máx.\ 32 arestas por chave, poda $w < 0.02$) treinado nos melhores $40\%$ da população sobre os pares circulares $(\pi_k, \pi_{(k+1)\bmod n})$ (peso $+1/|\mathcal{T}|$ direto e $+0.5/|\mathcal{T}|$ reverso, bootstrap EMA na 1ª geração e taxa $\alpha$ nas seguintes), injetando até 4 elites do \texttt{SOLVER\_POOL} a cada 3 gerações (\texttt{gen \% 3 == 1}). Reamostra não-elites via \texttt{SampleWithTemplate} em $O(1)$/passo (preservando os valores exatos de chaves do \emph{template}), aplica \texttt{RVND} ao melhor amostrado, \texttt{NelderMeadSearch} sobre \texttt{Pop[0]} e recompensa binária $R \in \{0, 1\}$.
 
 \subsection{Hibridização de Trajetórias no Pool e Baseline}
 
@@ -736,6 +746,8 @@ A Tabela~\ref{tab:parametros} resume todos os espaços de estados configurados e
 \texttt{DE} & $\text{Pop}, Cr, F$ & $200,\; 0.50,\; 0.50$ & $\{100,200,300\}\times\{0.40,0.50,0.60\}\times\{0.50,0.55,0.60\}$ & $27$ \\
 \texttt{TS} & $\text{maxNoImp}, \text{ten}, \nu, \beta_{\min}, \beta_{\max}$ & $1000, 20, 0.50, 0.05, 0.25$ & $\{500,1000\}\times\{10,20\}\times\{0.70,0.80,0.90\}\times\{0.05\}\times\{0.25\}$ & $12$ \\
 \texttt{ACO} & $k, m, q, \xi$ & $50,\; 2,\; 0.01,\; 0.85$ & $\{50,75\}\times\{2,3\}\times\{0.01,0.1,0.3\}\times\{0.80,0.85\}$ & $24$ \\
+\texttt{EDA} & $p, \text{cut}, \alpha, \varepsilon$ & $40,\; 0.35,\; 0.20,\; 0.10$ & $\{30,50\}\times\{0.20,0.35,0.50\}\times\{0.15,0.30\}\times\{0.05,0.20\}$ & $24$ \\
+\texttt{AILS-II} & $d_\beta, \eta, \gamma$ & $0.15,\; 0.15,\; 15$ & $\{0.08,0.15,0.25\}\times\{0.05,0.15,0.30\}\times\{10,20\}$ & $18$ \\
 \texttt{IPR} & $\alpha_{\text{block}}, \text{typePR}$ & $0.10,\; 0\text{ (\texttt{kOneWay})}$ & $\{0.05,0.10,0.20\}\times\{0,1,2,3,4,5\}$ & $18$ \\
 \texttt{MultiStart} & --- & Sem parâmetros & Sem parâmetros & --- \\
 \end{longtable}
@@ -845,7 +857,7 @@ Ao término das \texttt{max\_runs} rodadas, o \texttt{rko-solver} grava automati
   \item \textbf{\texttt{results/Solutions\_RKO.txt}}: Registro detalhado da melhor solução global encontrada, incluindo a meta-heurística autora, o vetor bruto \texttt{objs} e todas as chaves aleatórias \texttt{rk}.
   \item \textbf{\texttt{results/Pool\_Solutions\_RKO.txt}}: Exportação integral do \texttt{SOLVER\_POOL} de elite ordenada por rank (\texttt{[\#01] .. [\#20]}), exibindo para cada solução \texttt{OFV}, \texttt{MH} de origem, \texttt{Best time} relativo, \texttt{Objs} e \texttt{RK} (ideal para reconstrução de fronteiras de Pareto empíricas e cálculo de hipervolume).
   \item \textbf{\texttt{results/Convergence\_Log.csv}}: Histórico temporal de melhorias globais do incumbente ao longo das rodadas.
-  \item \textbf{\texttt{results/QTable\_<method>.txt}}: Tabela $Q(s,a)$ persistida por cada meta-heurística online quando \texttt{qtable\_save: 1} (\texttt{numStates}, \texttt{numPar}, \texttt{lastState}, vetores de estado \texttt{S} e pares \texttt{alvo:valorQ} em \texttt{A}); recarregada apenas quando \texttt{qtable\_load: 1} e a grade de parâmetros coincide dentro de $10^{-9}$.
+  \item \textbf{\texttt{results/QTable\_<method>.txt}} (ou \textbf{\texttt{results/QTable\_<method>\_<k>.txt}}): Tabela $Q(s,a)$ persistida por cada meta-heurística online quando \texttt{qtable\_save: 1} (separada por cópia $k$ quando múltiplas instâncias da mesma MH rodam em paralelo via \texttt{- EILS 3} ou \texttt{- EDA: 2}); recarregada apenas quando \texttt{qtable\_load: 1} (com \emph{fallback} automático para \texttt{QTable\_<method>.txt}) e a grade de parâmetros coincide dentro de $10^{-9}$.
 \end{enumerate}
 
 % =============================================================================
@@ -891,6 +903,21 @@ F.~Glover.
 C.~J.~C.~H. Watkins and P.~Dayan.
 \newblock Q-learning.
 \newblock \emph{Machine Learning}, 8(3--4):279--292, 1992.
+
+\bibitem{blackman2021xoshiro}
+D.~Blackman and S.~Vigna.
+\newblock Scrambled linear pseudorandom number generators.
+\newblock \emph{ACM Transactions on Mathematical Software}, 47(4):36, 2021.
+
+\bibitem{maximo2024ails2}
+V.~R. M{\'a}ximo, J.-F. Cordeau, and M.~C.~V. Nascimento.
+\newblock AILS-II: an adaptive iterated local search heuristic for the large-scale capacitated vehicle routing problem.
+\newblock \emph{INFORMS Journal on Computing}, 36(4):974--986, 2024.
+
+\bibitem{tsutsui2002ehbsa}
+S.~Tsutsui.
+\newblock Probabilistic model-building genetic algorithms in permutation representation domain using edge histogram.
+\newblock In \emph{Parallel Problem Solving from Nature -- PPSN VII}, LNCS 2439, pp. 224--233. Springer, 2002.
 
 \end{thebibliography}
 

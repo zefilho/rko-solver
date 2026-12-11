@@ -1,6 +1,6 @@
 # API & Component Reference (`rkolib`)
 
-This document provides a technical reference for the core classes, configuration/state structs, HPC exception hierarchy, plugin interfaces, scalarizers, Q-Learning routines, IO utilities, and all 15 metaheuristics implemented in **RKOSolver** (`rkolib`).
+This document provides a technical reference for the core classes, configuration/state structs, HPC exception hierarchy, plugin interfaces, scalarizers, Q-Learning routines, IO utilities, and all 17 metaheuristics implemented in **RKOSolver** (`rkolib`).
 
 ---
 
@@ -103,9 +103,15 @@ void signalStop();
 [[nodiscard]] bool shouldStop() const;
 void resetStopFlag();
 
-// Thread-Safe Cache-Aligned Random Number Generator (PaddedRng, prime-strided seeds)
-std::mt19937 &getRng();
-void setSeed(unsigned int baseSeed, int min_threads = 32);
+// Thread-Safe Cache-Aligned Random Number Generator (Xoshiro256pp, SplitMix64 seeds, 64B)
+// Header: include/rkolib/core/rng.hpp (satisfies std::uniform_random_bit_generator)
+Xoshiro256pp &getRng();
+void setSeed(unsigned int baseSeed, int min_threads = 32); // seed_tid = baseSeed + 1 + tid
+
+// Multi-Copy Thread Layout (for per-copy QTable_<MH>_<k>.txt persistence)
+struct ThreadCopyInfo { int copy_index = 1; int copy_total = 1; };
+void setThreadCopyLayout(std::vector<ThreadCopyInfo> layout);
+[[nodiscard]] ThreadCopyInfo getCurrentThreadCopyInfo() const noexcept;
 
 // Inline helper in rkolib::core
 [[nodiscard]] inline double GetEffectiveCycleTime(const TRunData &runData);
@@ -298,7 +304,7 @@ void PrintPolicy(const std::vector<TState> &S, int st);
 
 ### Core Search & Pool Functions (`rkolib::core`)
 - **`CreatePoolSolutions(solver, sizePool)`**: Two-pass pool initialization ensuring consolidated Ideal/Nadir reference points, $\lceil 0.2n \rceil$ clone mutation, and atomic pool refresh.
-- **`UpdatePoolSolutions(sol, std::string_view mh, debug, updateMethod)`**: Lock-free atomic pre-filter (mono-objective / Policy `0`) + thread-safe (`pool_lock`) elite pool update supporting full-pool Cosine Similarity diversity (`0`), NSGA-II (`1`), and Spatial Frontier Niche Geometry (`2`).
+- **`UpdatePoolSolutions(sol, std::string_view mh, debug, updateMethod)`**: Lock-free atomic pre-filter (mono-objective / Policy `0`) + thread-safe (`pool_lock`) elite pool update supporting Bottom-Half Rank + Min-Max Cosine Similarity (`0`), NSGA-II (`1`), and Spatial Frontier Niche Geometry (`2`).
 - **`ReflectKey(double v)`**: Inline `noexcept` reflection of out-of-bounds keys into $[0, 1)$ (with period-2 modular reduction for $|v| > 10^6$).
 - **`ShakeSolution(s, betaMin, betaMax, n)`**: 5-move random-key perturbation (*Random*, *Mirror*, *Swap*, *Swap neighbor*, *Block reversal*).
 - **`RVND(s, solver, strategy, RKorder)`**: 4-neighborhood Randomized Variable Neighborhood Descent (`SwapLS` $O(20n)$, `InvertLS`, `FareyLS`, `ChaosLS`) capped at 20 explorations.
@@ -343,15 +349,16 @@ void WriteConvergenceLog(std::span<const core::ConvergencePoint> history,
 
 ---
 
-## 8. Registered Metaheuristics (15 Total)
+## 8. Registered Metaheuristics (17 Total)
 
-All metaheuristics conform to `std::function<void(const core::TRunData &, RkoSolver &)>` (see [Metaheuristics Catalog](metaheuristics.md) for mathematical details):
+All metaheuristics conform to `std::function<void(const core::TRunData &, RkoSolver &)>` and support multi-copy parallel invocation in `config.yaml` (`- EILS`, `- EILS 3`, or `- EILS: 3`; see [Metaheuristics Catalog](metaheuristics.md) for mathematical details):
 
 | Metaheuristic | Description | Source |
 | :--- | :--- | :--- |
 | **`SA`** | Simulated Annealing (relative temp $\bar{\Delta}$, $T \le 0.01$, $0.5\,T_0$ reannealing, post-level `RVND(sBest)`, pool diversification, 5-param cycle Q-Learning) | [`src/mh/sa.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/sa.cpp) |
 | **`ILS`** | Iterated Local Search (`sCurrent`/`sBest`, `IlsAcceptPolicy::kRestart`, `RVND`, `NelderMeadSearch(sCurrent)`, binary Q-Learning) | [`src/mh/ils.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ils.cpp) |
 | **`EILS`** | Enhanced Iterated Local Search (5 perturbation levels, `Nmax` failures, `RVND`, `NelderMeadSearch`, cycle-based Q-Learning) | [`src/mh/eils.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/eils.cpp) |
+| **`AILS-II`** *(alias `AILS2`)* | Adaptive Iterated Local Search II (`Block`/`Scatter`/`Swaps`, $O(n \log n)$ broken-adjacency distance toward $d_\beta$, adaptive $\bar{f}$ acceptance, $\gamma$ windows, 5-window pool restart, 18-state Q-Learning) | [`src/mh/ails2.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ails2.cpp) |
 | **`VNS`** | Variable Neighborhood Search (best-of-10 init, $k=1$ reset + plateau walk, $\beta \le 1$, `RVND`, inner `NelderMeadSearch(s)`, binary Q-Learning) | [`src/mh/vns.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/vns.cpp) |
 | **`GRASP`** | Continuous GRASP (exact $q = \lceil \log_2(1/h) \rceil + 1$ `LineSearch`, relative Metropolis $\bar{\Delta}$, offline $\alpha \sim \mathcal{U}(0.1, 0.9)$, `RVND`, `NelderMeadSearch`, 12-state Q-Learning) | [`src/mh/grasp.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/grasp.cpp) |
 | **`ALNS`** | Adaptive Large Neighborhood Search (4 Destroy / 3 Repair with Farey-6, roulette weights `33/9/13/0` every 50 steps, selective `RVND`, relative SA, pool diversification, cycle Q-Learning) | [`src/mh/alns.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/alns.cpp) |
@@ -362,5 +369,6 @@ All metaheuristics conform to `std::function<void(const core::TRunData &, RkoSol
 | **`GA`** | Genetic Algorithm (tournament, independent mutation, best-offspring `RVND`, elitism, worst-slot `NelderMeadSearch`, binary Q-Learning) | [`src/mh/ga.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ga.cpp) |
 | **`DE`** | Differential Evolution (per-individual `rand/1` & `current-to-best/1`, `ReflectKey`, $T = \sigma_f(P)(1 - t/T_c)$, best-trial `RVND`, worst-slot NM, binary Q-Learning) | [`src/mh/de.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/de.cpp) |
 | **`ACO`** | Continuous Ant Colony Optimization $\text{ACO}_{\mathbb{R}}$ (precomputed Gaussian probs, $\sigma \ge 10^{-3}$, best-ant `RVND`, $\varepsilon_{\min}=0.1$, `NelderMeadSearch`, binary Q-Learning) | [`src/mh/aco.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/aco.cpp) |
+| **`EDA`** | Estimation of Distribution Algorithm (`EHBSA/WT` sparse $O(n)$ top-32 edge histogram, prune `< 0.02`, periodic 4-elite pool read, $O(1)$/step `SampleWithTemplate`, best-sampled `RVND`, `Pop[0]` NM, 24-state Q-Learning) | [`src/mh/eda.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/eda.cpp) |
 | **`IPR`** | Implicit Path-Relinking ($\lceil \alpha_b n \rceil$ blocks, `enum class PRType` 6 strategies, strict/Pareto pool filter, YAML-configured 18-state Q-Learning) | [`src/mh/ipr.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/ipr.cpp) |
 | **`MultiStart`** | Parameter-free continuous random-key sampling baseline | [`src/mh/multistart.cpp`](https://github.com/zefilho/rko-solver/blob/main/src/mh/multistart.cpp) |

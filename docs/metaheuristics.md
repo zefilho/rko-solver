@@ -1,12 +1,12 @@
 # Metaheuristics Catalog
 
-`RKOSolver` registers **15 metaheuristics** in `RkoSolver::initializeRegistry()` (`src/mh/`), all operating purely on continuous random-key vectors $\mathbf{x} \in [0, 1)^n$ and conforming to the uniform signature:
+`RKOSolver` registers **17 metaheuristics** in `RkoSolver::initializeRegistry()` (`src/mh/`), all operating purely on continuous random-key vectors $\mathbf{x} \in [0, 1)^n$ and conforming to the uniform signature:
 
 ```cpp
 void MH(const rkolib::core::TRunData &runData, rkolib::RkoSolver &solver);
 ```
 
-Each active metaheuristic listed in `config/yaml/config.yaml` executes asynchronously in its own dedicated OpenMP thread, cooperating through the thread-safe `SOLVER_POOL` and respecting the shortened cycle budget `GetEffectiveCycleTime(runData)` and `SOLVER_SHOULD_STOP` global deadline. All internal helper routines follow C++20 HPC standards: Parameter Objects (`SaParams`/`SaState`, `AlnsParams`/`AlnsState`, `TsParams`, `IprConfig`, `GraspStepState`, `PsoSwarm`/`PsoParams`, etc.) keep every function signature concise, and STL `<ranges>` algorithms are used throughout.
+Each active metaheuristic listed in `config/yaml/config.yaml` (including multiple independent copies via `- EILS 3` or `- EDA: 2`) executes asynchronously in its own dedicated OpenMP thread, cooperating through the thread-safe `SOLVER_POOL` and respecting the shortened cycle budget `GetEffectiveCycleTime(runData)` and `SOLVER_SHOULD_STOP` global deadline. All internal helper routines follow C++20 HPC standards: Parameter Objects (`SaParams`/`SaState`, `AlnsParams`/`AlnsState`, `EdaParams`/`SparseEdgeHistogram`, `Ails2Params`/`Ails2OperatorTracker`, `TsParams`, `IprConfig`, `GraspStepState`, `PsoSwarm`/`PsoParams`, etc.) keep every function signature concise, and STL `<ranges>` algorithms are used throughout.
 
 ---
 
@@ -33,26 +33,32 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 - **Level Escalation Schedule**: Every iteration perturbs $\mathbf{s}^*$ with fixed intensity $\beta_\ell$ (`ShakeSolution(sLine, beta, beta, n)`), applies `RVND`, and checks time-gated `NelderMeadSearch(sBest, solver)`. Any strict improvement over $\mathbf{s}^*$ sets `cycleImprov = 1` and immediately restarts a fresh cycle at $\ell = 0$; otherwise `numFail` increments, advancing $\ell \leftarrow \ell + 1$ after $N_{\max}$ consecutive failures and completing the cycle once $\ell = 5$.
 - **Cycle-Synchronized Q-Learning**: Selects $(\beta_{\min}, \beta_{\max}, N_{\max})$ at the start of each level cycle (`Maintain` on the first cycle) and updates $Q(s_t, a_t)$ at cycle completion with binary reward $R = \text{cycleImprov} \in \{0, 1\}$.
 
-### 1.4 Variable Neighborhood Search (`VNS` — `src/mh/vns.cpp`)
+### 1.4 Adaptive Iterated Local Search II (`AILS-II` — `src/mh/ails2.cpp`)
+- **Controlled Parameters (3)**: $d_\beta$ (target broken-adjacency distance), $\eta$ (acceptance threshold factor), $\gamma$ (window / adaptation length). *(Registered as `"AILS-II"`, with alias `"AILS2"`.)*
+- **3 Adaptive Perturbation Operators**: Each iteration picks uniformly among `Block` (circular segment of $k = \min(n, \max(2, \text{round}(\omega_h n)))$ sorted keys: 50% random reset / 25% reverse / 25% shuffle), `Scatter` ($k$ distinct random resets), and `Swaps` ($k$ random swaps), initialized with $\boldsymbol{\omega} = (0.10, 0.08, 0.10)$ and intensified via `RVND`.
+- **Broken-Adjacency Distance Control ($O(n \log n)$)**: Measures $d(\chi^{\text{ref}}, \chi'') = \frac{1}{n-1}|\{i : |\text{pos}[\pi_i] - \text{pos}[\pi_{i+1}]| \ne 1\}|$ and every $\gamma$ uses of operator $h$ adjusts $\omega_h \leftarrow \text{clamp}(\omega_h \cdot \text{clamp}(0.5 + 0.5\, d_\beta / \max(\bar{d}_h, 0.01), 0.67, 1.5), 0.01, 0.50)$.
+- **Adaptive Acceptance, Windows & Pool Restart**: Accepts $\chi^{\text{ref}} \leftarrow \chi''$ when $f(\chi'') \le f(\chi^{\text{best}}) + \eta \max(0, \bar{f} - f(\chi^{\text{best}}))$ (updating $\bar{f} \leftarrow 0.5\bar{f} + 0.5\bar{f}_{\text{win}}$ after each $\gamma$-iteration window), applies time-gated `NelderMeadSearch` to $\chi^{\text{ref}}$, restarts $\chi^{\text{ref}}$ from `SOLVER_POOL` after **5** non-improving windows, and takes 1 Q-Learning decision per window (18 states, binary reward $R \in \{0, 1\}$).
+
+### 1.5 Variable Neighborhood Search (`VNS` — `src/mh/vns.cpp`)
 - **Controlled Parameters (2)**: $k_{\max}, \beta_{\min}$.
 - **Initialization**: Samples **10** random initial solutions, initializes `sBest` and `s` with the best candidate, and submits `sBest` to `SOLVER_POOL`.
 - **Mechanics**: Iterates over neighborhoods $k \in \{1, \dots, k_{\max}\}$, sampling $\beta \sim \mathcal{U}(\min(1, k\beta_{\min}), \min(1, (k+1)\beta_{\min}))$, perturbing `s` via `ShakeSolution(beta, beta)`, and applying `RVND`. Any strict improvement over `s` accepts `s = sBestLine` and resets $k \leftarrow 1$; equal-cost solutions walk along plateaus (`s = sBestLine`) while incrementing $k \leftarrow k + 1$.
 - **Inner Intensification & Reward**: Evaluates time-gated `NelderMeadSearch(s, solver)` inside the inner loop (resetting $k \leftarrow 1$ whenever `s` improves) and updates Q-Learning at cycle end with binary reward $R \in \{0, 1\}$.
 
-### 1.5 Continuous Greedy Randomized Adaptive Search Procedure (`GRASP` — `src/mh/grasp.cpp`)
+### 1.6 Continuous Greedy Randomized Adaptive Search Procedure (`GRASP` — `src/mh/grasp.cpp`)
 - **Controlled Parameters (3)**: $\alpha_{\text{GRASP}}, h_s, h_e$.
 - **Bidirectional Grid `LineSearch`**: For coordinate $i$ and step $h$, builds the candidate grid $\{s_i\} \cup \{s_i \pm \tau h \in [0, 1)\}$, shuffles it via `SOLVER_RNG`, and evaluates $q = \min(|\text{grid}|, \lceil \log_2(1/h) \rceil + 1)$ candidates.
 - **Randomized Adaptive Reconstruction**: Partially randomizes $\lceil n \cdot \mathcal{U}(0.3, 0.7) \rceil$ keys (`UnFixed`), evaluates $k_{\max} = \max(2, \lfloor 0.1 |\text{UnFixed}| \rfloor)$ unfixed coordinates via `LineSearch`, computes the RCL threshold via `std::lerp(minG, maxG, alpha)`, and fixes one randomly chosen RCL coordinate.
 - **Scale Halving & Relative Metropolis**: Applies `RVND` to the constructed solution; halves $h \leftarrow h / 2$ whenever `sBest` does not improve, updates working solution `s` via greedy + relative-temperature Metropolis ($\bar{\Delta} \leftarrow 0.9 \bar{\Delta} + 0.1 \Delta$, $T = 1 - t / T_c$), and checks time-gated `NelderMeadSearch(s, solver)` at every scale step $h \ge h_e$ (submitting to `SOLVER_POOL` only on actual improvements).
 - **Control Modes**: Offline mode draws $\alpha_{\text{GRASP}} \sim \mathcal{U}(0.1, 0.9)$ at each construction; online Q-Learning tunes 12 states with binary reward $R \in \{0, 1\}$.
 
-### 1.6 Adaptive Large Neighborhood Search (`ALNS` — `src/mh/alns.cpp`)
+### 1.7 Adaptive Large Neighborhood Search (`ALNS` — `src/mh/alns.cpp`)
 - **Controlled Parameters (4)**: $\beta_{\min}, \beta_{\max}, T_0, \alpha$. *(Replaces legacy `LNS` in `RKO v3`.)*
 - **4 Destroy & 3 Repair Operators**: Destroys $K \in [\lceil \beta_{\min} n \rceil, \lceil \beta_{\max} n \rceil]$ keys via `Random`, `Related` (keys closest in value to a seed key), `Segment` (cyclic consecutive slice), or `Pool` (keys differing from a random elite solution). Repairs via `Greedy` (6 random intervals of $\mathcal{F}_7$ per key, preserving full `TSol::objs`), `Random`, or `Pool`.
 - **Adaptive Roulette Weights**: Updates operator weights every **50 steps** ($\eta = 0.1$, floor `0.05`) using scores **`33`** (new `sBest`), **`9`** (improved `s`), **`13`** (worse solution accepted by Metropolis), and **`0`** (rejected).
 - **Selective `RVND`, Relative SA & Diversification**: Applies `RVND` only when $f(\chi') < f(\chi)$ or $(\bar{\Delta} > 0 \land f(\chi') - f(\chi^{\text{best}}) \le \bar{\Delta})$; accepts via relative-temperature Metropolis ($T_0$ on first cycle, `0.3 * T0` reannealing, $T \le 0.01$); diversifies from `SOLVER_POOL` if a cycle fails to improve `sBest`; updates Q-Learning once per cooling cycle with binary reward $R \in \{0, 1\}$.
 
-### 1.7 Tabu Search (`TS` — `src/mh/ts.cpp`)
+### 1.8 Tabu Search (`TS` — `src/mh/ts.cpp`)
 - **Controlled Parameters (5)**: $\text{maxNoImprovement}, \text{tabuTenure}, \nu \, (\text{neighborhoodSize}), \beta_{\min}, \beta_{\max}$.
 - **Linear Neighborhood & 5 Adaptive Moves**: Samples $\lceil \nu n \rceil$ neighbors per iteration using a pre-sorted key order $\pi$ and roulette-wheel selection over 5 moves: `Swap`, `Insert` (midpoint in $\pi$), `Block` (reversal up to $0.2n$ in $\pi$), `Reassign` (50% uniform / 50% `ReflectKey` step in $[-0.1, 0.1]$), and `Mirror`. Weights adapt every **20 iterations** ($\eta = 0.1$, floor `0.05`, scores **`33 / 9 / 1`**).
 - **Per-Key Tabu Memory, Aspiration & Copy `RVND`**: Tracks `tabu[i]` per modified key capped at $\min(\text{tenure}, \lfloor 0.25 n \rfloor)$ with global aspiration and *aspiration by default* (applies best tabu neighbor if all are tabu). Applies `RVND` on a **copy** whenever `s` beats `sBest` (preserving the tabu trajectory `s`), clears `tabu` on `ShakeSolution` diversification, checks time-gated `NelderMeadSearch`, and uses binary Q-Learning reward $R \in \{0, 1\}$.
@@ -85,6 +91,12 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 - **Controlled Parameters (4)**: $k = \text{archive\_size}, m = \text{num\_ants}, q, \xi$ ($\varepsilon_{\min} = 0.1$, binary reward $R \in \{0, 1\}$).
 - **Gaussian Solution Archive & Best-Ant `RVND`**: Precomputes rank-based Gaussian selection probabilities once per generation, enforces standard deviation floor $\sigma_{l,d} \ge 10^{-3}$, applies `RVND` to the **best ant** of the generation before merging into archive $T$, and runs time-gated `NelderMeadSearch` on $T[0]$.
 
+### 2.7 Estimation of Distribution Algorithm (`EDA` — `src/mh/eda.cpp`)
+- **Controlled Parameters (4)**: $p$ (population size), $\text{cut}$ (resampled fraction), $\alpha$ (histogram learning rate), $\varepsilon$ (smoothing exploration).
+- **Sparse $O(n)$ Edge Histogram (`EHBSA/WT`)**: Learns weighted successor lists `adj[u]` (capped at **32** heaviest edges, pruned below `0.02`) over circular consecutive pairs $(\pi_k, \pi_{(k+1) \bmod n})$ of the top **40%** of the population (forward $+1/|\mathcal{T}|$, reverse $+0.5/|\mathcal{T}|$, EMA bootstrap on generation 1 and rate $\alpha$ thereafter). Every **3rd generation** (`gen % 3 == 1`), injects up to **4** distinct elites from `SOLVER_POOL` into the training set.
+- **Zero-Allocation $O(1)$/Step `SampleWithTemplate`**: Keeps a circular segment of $L = n - \max(2, \text{round}(\text{cut}\cdot n))$ positions from an elite template (or a read pool elite with probability `0.25`), rebuilds the remaining positions via `adj[u]` roulette / $\varepsilon$-smoothing using swap-and-pop $O(1)$ unplaced tracking, and reassigns the template's exact sorted key values.
+- **Intensification & Q-Learning**: Applies `RVND` to the best sampled individual, runs time-gated `NelderMeadSearch` on `Pop[0]`, dynamically resizes `Pop` when $p$ changes online, and updates Q-Learning once per generation (24 states, binary reward $R \in \{0, 1\}$).
+
 ---
 
 ## 3. Pool Trajectory Hybridization & Baseline
@@ -97,7 +109,7 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 
 ---
 
-## 4. Consolidated Hyperparameter Grid (`param-offline.yaml` & `param-online.yaml` — Doc v3 Table 3)
+## 4. Consolidated Hyperparameter Grid (`param-offline.yaml` & `param-online.yaml` — Doc v3b Table 3)
 
 | Metaheuristic | Parameters | Offline (`control_mode: 0`) | Online Grid (`control_mode: 1`) | $|\mathcal{S}|$ |
 | :--- | :--- | :--- | :--- | :---: |
@@ -114,6 +126,8 @@ $$\beta_\ell = \beta_{\min} + \ell \cdot \frac{\beta_{\max} - \beta_{\min}}{L - 
 | **`DE`** | $\text{sizePop}, Cr, F$ | `200, 0.50, 0.50` | `{100, 200, 300} × {0.40, 0.50, 0.60} × {0.50, 0.55, 0.60}` | `27` |
 | **`TS`** | $\text{maxNoImp}, \text{ten}, \nu, \beta_{\min}, \beta_{\max}$ | `1000, 20, 0.50, 0.05, 0.25` | `{500, 1000} × {10, 20} × {0.70, 0.80, 0.90} × {0.05} × {0.25}` | `12` |
 | **`ACO`** | $k, m, q, \xi$ | `50, 2, 0.01, 0.85` | `{50, 75} × {2, 3} × {0.01, 0.1, 0.3} × {0.80, 0.85}` | `24` |
+| **`EDA`** | $p, \text{cut}, \alpha, \varepsilon$ | `40, 0.35, 0.20, 0.10` | `{30, 50} × {0.20, 0.35, 0.50} × {0.15, 0.30} × {0.05, 0.20}` | `24` |
+| **`AILS-II`** | $d_\beta, \eta, \gamma$ | `0.15, 0.15, 15` | `{0.08, 0.15, 0.25} × {0.05, 0.15, 0.30} × {10, 20}` | `18` |
 | **`IPR`** | $\alpha_{\text{block}}, \text{typePR}$ | `0.10, 0 (kOneWay)` | `{0.05, 0.10, 0.20} × {0, 1, 2, 3, 4, 5}` | `18` |
 | **`MultiStart`** | — | Parameter-free | Parameter-free | — |
 

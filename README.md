@@ -6,7 +6,7 @@ The framework is engineered around a **Dynamic Plugin Architecture** that comple
 
 ![RKO_pipeline](https://github.com/user-attachments/assets/bb26650b-b5f0-4fc7-9cb1-55f5ca8b6132)
 
-> **Full Documentation**: Browse the [MkDocs site](docs/index.md) ([Algorithms & Control](docs/algorithms.md), [Metaheuristics Catalog](docs/metaheuristics.md), [API Reference](docs/reference.md)) or the complete [LaTeX Technical Manual](docs/rko_solver_manual.tex).
+> **Full Documentation**: Browse the [MkDocs site](docs/index.md) ([Algorithms & Control](docs/algorithms.md), [Metaheuristics Catalog](docs/metaheuristics.md), [API Reference](docs/reference.md)), the [LaTeX Technical Manual (PT-BR)](docs/rko_solver_manual.tex), or the [RKO-Multi-3.0 Academic Documentation (EN)](docs/rko_multi_3_0_documentation.tex).
 
 ---
 
@@ -26,17 +26,18 @@ When using this framework in academic studies, please cite:
 
 The framework is split into two independent binaries:
 
-1. **The Core Engine (`rkosolver` + `librkolib.a`)**: Manages OpenMP multi-threading, **15 registered metaheuristics** (14 active search/hybridization metaheuristics plus `MultiStart`), online Q-Learning parameter control with M/D/A adjacent topology and Q-Table persistence, multi-objective scalarization strategies with anti-drift re-scalarization, deterministic time-gated Nelder-Mead local search, and a thread-safe elite solution pool.
+1. **The Core Engine (`rkosolver` + `librkolib.a`)**: Manages OpenMP multi-threading (including multiple independent copies of the same MH via `- EILS 3` or `- EDA: 2`), **17 registered metaheuristics** (16 active search/hybridization metaheuristics plus `MultiStart`), online Q-Learning parameter control with M/D/A adjacent topology and per-copy Q-Table persistence, multi-objective scalarization strategies with anti-drift re-scalarization, deterministic time-gated Nelder-Mead local search, `xoshiro256++` cache-aligned RNGs, and a thread-safe elite solution pool.
 2. **The Problem Plugins (`.so` / `.dll`)**: Independent shared libraries loaded via `dlopen`/`dlsym` (`std::bit_cast`) or `LoadLibrary`/`GetProcAddress` that implement the `rkolib::core::IProblem` interface.
 
 ### Key Features
-- **15 Registered Metaheuristics (`RKO v3`)**: `SA`, `ILS`, `EILS`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO` ($\text{ACO}_{\mathbb{R}}$), `IPR`, and `MultiStart`.
-- **Online Q-Learning Parameter Control (`control_mode: 1`)**: $O(|\mathcal{S}| \cdot m)$ M/D/A adjacent topology, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), exploration floor ($\varepsilon_{\min} = 0.1$, `0.05` in `ACO`), conditional `UpdateMaxQ`, and thread-safe Q-Table persistence (`results/QTable_<method>.txt`).
-- **4-Neighborhood `RVND` & Deterministic Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS` ($O(20n)$), `InvertLS`, `FareyLS`, and `ChaosLS` (20-exploration cap), while `NelderMeadSearch` (`it <= n && ev < n`) triggers deterministically across all 13 search metaheuristics via `tau_min_nm` and `tau_max_nm`.
+- **17 Registered Metaheuristics (`RKO v3b`)**: `SA`, `ILS`, `EILS`, `AILS-II`, `VNS`, `GRASP`, `ALNS`, `TS`, `BRKGA`, `BRKGA-CS`, `PSO`, `GA`, `DE`, `ACO` ($\text{ACO}_{\mathbb{R}}$), `EDA`, `IPR`, and `MultiStart`.
+- **Multi-Copy Parallel Execution**: Launch multiple independent threads of the same metaheuristic (with distinct `SplitMix64`-expanded `xoshiro256++` seeds cooperating through the pool) using `- EILS 3`, `- EDA: 2`, or repeated entries in `config.yaml`.
+- **Online Q-Learning Parameter Control (`control_mode: 1`)**: $O(|\mathcal{S}| \cdot m)$ M/D/A adjacent topology, universal binary reward $R \in \{0, 1\}$, capped relative improvement (`ComputeDelta`, $\delta_{\max} = 0.1$), universal exploration floor ($\varepsilon_{\min} = 0.1$), conditional `UpdateMaxQ`, and thread-safe Q-Table persistence (`results/QTable_<method>.txt`, or per-copy `results/QTable_<method>_<k>.txt` with automatic fallback).
+- **4-Neighborhood `RVND`, Geometric `Blending` & Time-Gated `NelderMeadSearch`**: `RVND` explores `SwapLS` ($O(20n)$), `InvertLS`, `FareyLS`, and `ChaosLS` (20-exploration cap); `Blending` uses geometric skip ($\mu=0.01$) + 64-bit bit-packed draws ($\rho=0.5$); `NelderMeadSearch` (`it <= n && ev < n`) triggers deterministically across all 15 search metaheuristics via `tau_min_nm` and `tau_max_nm`.
 - **Implicit Path-Relinking (`IPR`)**: Contiguous block partitioning with 6 strategies (`kOneWay`, `kBackForth`, `kMixed`, `kGrapr`, `kTruncated`, `kExternal`) controlled online by an 18-state Q-Learning agent.
 - **Multi-Objective Optimization & Anti-Drift Sync**: Native support for `Tchebycheff`, `WeightedSum`, Ideal/Nadir-normalized `Gini_Coefficient`, and `Lexicographic_MinMax` scalarizers, dynamic or fixed reference points (`ideal_point`, `nadir_point`, `fixed_ideal_point`, `fixed_nadir_point`), and automatic `rescalarizePool`.
-- **Three Elite Pool Diversity Policies (`poolUpdateMethod`)**: Tactical Cosine Similarity (`0`), NSGA-II Pareto Ranking & Crowding Distance (`1`), and Spatial Frontier Niche Geometry (`2`).
-- **Modern C++20 HPC Engineering**: Clean `SolverConfig` / `SolverState` separation, header-only `rkolib::core::RkoSolverException` hierarchy, Parameter Objects (`RunResultSummary`, `QlCosineSchedule`, `SaConfig`, `LnsConfig`, etc.), `<ranges>`, `std::span`, `std::string_view`, `std::filesystem::path`, `std::bit_cast`, `[[nodiscard]]`, and zero compiler warnings under `-Wall -Wextra`.
+- **Three Elite Pool Diversity Policies (`poolUpdateMethod`)**: Bottom-Half Rank + Min-Max Cosine Similarity (`0`), NSGA-II Pareto Ranking & Crowding Distance (`1`), and Spatial Frontier Niche Geometry (`2`).
+- **Modern C++20 HPC Engineering**: Single-cache-line `Xoshiro256pp` (`sizeof(PaddedRng) == 64`), clean `SolverConfig` / `SolverState` separation, header-only `rkolib::core::RkoSolverException` hierarchy, `<ranges>`, `std::span`, `std::string_view`, `std::filesystem::path`, `std::bit_cast`, `[[nodiscard]]`, and zero compiler warnings under `-Wall -Wextra`.
 
 ---
 
@@ -99,6 +100,11 @@ metaheuristics:
   - TS
   - ACO
   - EILS
+  - EDA
+  - AILS-II
+  # Multi-copy syntax is also supported:
+  # - EILS 3    (3 independent threads of EILS)
+  # - EDA: 2    (2 independent threads of EDA)
 
 # General Execution Settings
 execution_settings:
