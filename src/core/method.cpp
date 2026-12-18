@@ -10,6 +10,7 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <random>
 #include <ranges>
 #include <span>
 #include <sstream>
@@ -913,109 +914,209 @@ void FareyLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy,
     s = sBest;
 }
 
+namespace {
+
+struct ChaosConstants {
+  // Lorenz attractor + 2nd-order Heun integrator
+  static constexpr double kSigma = 10.0;
+  static constexpr double kRho = 28.0;
+  static constexpr double kBetaLorenz = 8.0 / 3.0;
+  static constexpr double kDt = 0.01;
+  static constexpr double kC0 = 6.0 * std::numbers::sqrt2; // ~8.48528
+  static constexpr double kLorenzScale = 12.0;
+  static constexpr int kBurnInLorenz = 500;
+  static constexpr int kStepsPerMove = 20;
+
+  // Kent map & golden-ratio ergodic guard
+  static constexpr double kKentA = 0.4;
+  static constexpr int kBurnInKent = 50;
+  static constexpr double kGoldenInv = 0.6180339887498949; // (sqrt(5) - 1) / 2
+  static constexpr double kTwoOverPi = 2.0 / std::numbers::pi;
+
+  // Radius thermodynamics, attraction to sBest, and Cauchy sparse escape
+  static constexpr double kRadiusInit = 0.45;
+  static constexpr double kRadiusMin = 0.05;
+  static constexpr double kRadiusMaxUp0 = 1.00;
+  static constexpr double kContract = 0.85;
+  static constexpr double kExpand = 1.50;
+  static constexpr double kAlpha = 0.25;
+  static constexpr double kCauchyScale = 0.15;
+};
+
+[[nodiscard]] inline double StepKentMap(double u) noexcept {
+  if (u <= 0.0 || u >= 1.0) {
+    u = std::numbers::inv_pi; // ~0.31831
+  }
+  return (u <= ChaosConstants::kKentA)
+             ? (u / ChaosConstants::kKentA)
+             : ((1.0 - u) / (1.0 - ChaosConstants::kKentA));
+}
+
+struct LorenzAttractor {
+  double x = 1.0;
+  double y = 1.0;
+  double z = 1.0;
+
+  inline void stepHeun() noexcept {
+    using C = ChaosConstants;
+    const double dx1 = C::kSigma * (y - x);
+    const double dy1 = x * (C::kRho - z) - y;
+    const double dz1 = x * y - C::kBetaLorenz * z;
+    const double x1 = x + C::kDt * dx1;
+    const double y1 = y + C::kDt * dy1;
+    const double z1 = z + C::kDt * dz1;
+    const double dx2 = C::kSigma * (y1 - x1);
+    const double dy2 = x1 * (C::kRho - z1) - y1;
+    const double dz2 = x1 * y1 - C::kBetaLorenz * z1;
+    x += 0.5 * C::kDt * (dx1 + dx2);
+    y += 0.5 * C::kDt * (dy1 + dy2);
+    z += 0.5 * C::kDt * (dz1 + dz2);
+  }
+};
+
+} // namespace
+
 void ChaosLS(TSol &s, rkolib::RkoSolver &solver, const int &strategy) {
+  using C = ChaosConstants;
   const int n = solver.getProblemDimension();
   if (n <= 0 || s.rk.size() < static_cast<size_t>(n)) {
     return;
   }
 
-  static constexpr double kSigma = 10.0;
-  static constexpr double kRho = 28.0;
-  static constexpr double kBetaLorenz = 8.0 / 3.0;
-  static constexpr double kDt = 0.01;
-  static constexpr double kC0 = 6.0 * std::numbers::sqrt2;
-  static constexpr double kTwoOverPi = 2.0 / std::numbers::pi;
-  static constexpr double kRadiusMin = 0.01;
-  static constexpr double kRadiusMax = 0.5;
-  static constexpr int kBurnInSteps = 500;
-  static constexpr int kStepsPerMove = 20;
-
-  double X = 0.1 + 10.0 * (s.rk[0] - 0.5);
-  double Y = 0.1 + 10.0 * (s.rk[n / 3] - 0.5);
-  double Z = 27.0 + 10.0 * (s.rk[(2 * n) / 3] - 0.5);
-
-  double x_log = 0.01 + 0.98 * s.rk[n - 1];
-  if (std::abs(x_log - 0.25) < 1e-4 || std::abs(x_log - 0.5) < 1e-4 ||
-      std::abs(x_log - 0.75) < 1e-4) {
-    x_log += 0.0137;
+  // [1] Ergodic initialization folding all keys of s.rk + 50-step Kent burn-in
+  double k_state = s.rk[0];
+  for (int i = 1; i < n; ++i) {
+    k_state = std::fmod(StepKentMap(k_state) + s.rk[i] * C::kGoldenInv, 1.0);
+  }
+  for (int b = 0; b < C::kBurnInKent; ++b) {
+    k_state = StepKentMap(k_state);
   }
 
-  auto stepLorenz = [&]() {
-    const double dx1 = kSigma * (Y - X);
-    const double dy1 = X * (kRho - Z) - Y;
-    const double dz1 = X * Y - kBetaLorenz * Z;
-    const double X1 = X + kDt * dx1;
-    const double Y1 = Y + kDt * dy1;
-    const double Z1 = Z + kDt * dz1;
-    const double dx2 = kSigma * (Y1 - X1);
-    const double dy2 = X1 * (kRho - Z1) - Y1;
-    const double dz2 = X1 * Y1 - kBetaLorenz * Z1;
-    X += 0.5 * kDt * (dx1 + dx2);
-    Y += 0.5 * kDt * (dy1 + dy2);
-    Z += 0.5 * kDt * (dz1 + dz2);
-  };
+  LorenzAttractor lorenz{1.0 + 0.1 * k_state, 1.0 + 0.1 * k_state,
+                         1.0 + 0.1 * k_state};
+  double x_log = StepKentMap(k_state);
 
-  for (int b = 0; b < kBurnInSteps; ++b) {
-    stepLorenz();
+  for (int b = 0; b < C::kBurnInLorenz; ++b) {
+    lorenz.stepHeun();
   }
+
+  // Thread-local deterministic xoshiro256++ (32B on stack) for Cauchy escape
+  const uint64_t seed =
+      static_cast<uint64_t>(k_state * 1e12) ^
+      (static_cast<uint64_t>(n) * 0x9e3779b97f4a7c15ULL);
+  Xoshiro256pp rng(seed);
+  std::cauchy_distribution<double> cauchy_dist(0.0, C::kCauchyScale);
 
   TSol sBest = s;
-  const TSol sCurrent = s;
-  double radius = 0.2;
-  int fails = 0;
-  const int maxMoves = 18 * n;
+  TSol sCur = s;
+  std::vector<double> cur_objs = sCur.objs;
 
-  for (int move = 0; move < maxMoves; ++move) {
+  double radius = C::kRadiusInit;
+  int fails = 0;
+  const int max_moves = 18 * n;
+  const int max_fails = 4 * n;
+  const int escape_keys = std::min(2, n);
+
+  for (int move = 0; move < max_moves; ++move) {
     if (SOLVER_SHOULD_STOP) {
       break;
     }
 
-    for (int step = 0; step < kStepsPerMove; ++step) {
-      stepLorenz();
+    // [4] Quadratic decreasing inertia and adaptive upper radius bound
+    const double p =
+        static_cast<double>(move) / static_cast<double>(max_moves);
+    const double omega = 1.0 - p * p;
+    const double radius_max_up =
+        std::max(C::kRadiusMin, C::kRadiusMaxUp0 * omega);
+
+    // [6] Sparse Cauchy escape (k <= 2) under stagnation (First-Improvement)
+    if (strategy == 1 && fails > max_fails) {
+      sCur = sBest;
+      for (int l = 0; l < escape_keys; ++l) {
+        const int q = rng.nextInt(0, n - 1);
+        const double eta = cauchy_dist(rng);
+        sCur.rk[q] = ReflectKey(sCur.rk[q] + eta);
+      }
+      solver.decodeSolution(sCur);
+      cur_objs.assign(sCur.objs.begin(), sCur.objs.end());
+      if (sCur.ofv < sBest.ofv) {
+        sBest = sCur;
+      }
+      fails = 0;
+      radius = C::kRadiusInit;
+      continue;
     }
 
-    x_log = std::clamp(4.0 * x_log * (1.0 - x_log), 1e-12, 1.0 - 1e-12);
-    const double u = kTwoOverPi * std::asin(std::sqrt(x_log));
+    // Advance Lorenz attractor (20 Heun steps)
+    for (int step = 0; step < C::kStepsPerMove; ++step) {
+      lorenz.stepHeun();
+    }
+
+    // [2] Logistic map with continuous ergodic guard (Kent + golden rotation)
+    x_log = 4.0 * x_log * (1.0 - x_log);
+    if (x_log < 1e-5 || x_log > 0.99999 || std::abs(x_log - 0.5) < 1e-7 ||
+        std::abs(x_log - 0.75) < 1e-7) {
+      k_state = std::fmod(StepKentMap(k_state) + C::kGoldenInv, 1.0);
+      x_log = k_state;
+    }
+
+    // Uniform coordinate selection via arcsine transform
+    const double u = C::kTwoOverPi * std::asin(std::sqrt(x_log));
     const int idx = std::min(n - 1, static_cast<int>(std::floor(u * n)));
 
-    const double sgn = (X >= 0.0) ? 1.0 : -1.0;
-    const double delta =
-        radius * std::clamp((X - sgn * kC0) / 25.0, -1.0, 1.0);
+    // [3] Calibrated chaotic displacement (S_L = 12.0)
+    const double sgn = (lorenz.x >= 0.0) ? 1.0 : -1.0;
+    const double d =
+        std::clamp((lorenz.x - sgn * C::kC0) / C::kLorenzScale, -1.0, 1.0);
+    const double delta = radius * d;
 
     if (strategy == 1) {
-      s.rk[idx] = ReflectKey(sBest.rk[idx] + delta);
-      solver.decodeSolution(s);
+      // [5] Hybrid perturbation: chaotic step + decaying attraction to sBest
+      const double old_key = sCur.rk[idx];
+      const double old_ofv = sCur.ofv;
+      const double attraction = C::kAlpha * omega * (sBest.rk[idx] - old_key);
 
-      if (s.ofv < sBest.ofv) {
-        sBest = s;
-        radius = std::max(kRadiusMin, 0.7 * radius);
-        fails = 0;
+      sCur.rk[idx] = ReflectKey(old_key + delta + attraction);
+      solver.decodeSolution(sCur);
+
+      if (sCur.ofv < old_ofv) {
+        cur_objs.assign(sCur.objs.begin(), sCur.objs.end());
+        if (sCur.ofv < sBest.ofv) {
+          sBest = sCur;
+          radius = std::max(C::kRadiusMin, C::kContract * radius);
+          fails = 0;
+        }
       } else {
-        s = sBest;
+        sCur.rk[idx] = old_key;
+        sCur.ofv = old_ofv;
+        sCur.objs.assign(cur_objs.begin(), cur_objs.end());
         ++fails;
         if (fails % n == 0) {
-          radius = std::min(kRadiusMax, 1.5 * radius);
+          radius = std::min(radius_max_up, C::kExpand * radius);
         }
       }
     } else {
-      s = sCurrent;
-      s.rk[idx] = ReflectKey(sCurrent.rk[idx] + delta);
+      // Best-Improvement: O(1) single-key rollback around original input s
+      const double orig_key = s.rk[idx];
+      const double attraction = C::kAlpha * omega * (sBest.rk[idx] - orig_key);
+      s.rk[idx] = ReflectKey(orig_key + delta + attraction);
       solver.decodeSolution(s);
 
       if (s.ofv < sBest.ofv) {
         sBest = s;
-        radius = std::max(kRadiusMin, 0.7 * radius);
+        radius = std::max(C::kRadiusMin, C::kContract * radius);
         fails = 0;
       } else {
         ++fails;
         if (fails % n == 0) {
-          radius = std::min(kRadiusMax, 1.5 * radius);
+          radius = std::min(radius_max_up, C::kExpand * radius);
         }
       }
+      s.rk[idx] = orig_key;
     }
   }
 
-  s = sBest;
+  s = std::move(sBest);
 }
 
 void RVND(TSol &s, rkolib::RkoSolver &solver, const int &strategy,

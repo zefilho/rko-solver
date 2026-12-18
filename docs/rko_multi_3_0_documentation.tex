@@ -554,22 +554,28 @@ Randomized Variable Neighborhood Descent (\textsc{RVND}, Algorithm~\ref{alg:rvnd
 \end{algorithm}
 
 \begin{algorithm}[htbp]
-\caption{$\textsc{ChaosLS}(\chi)$ --- first improvement}
+\caption{$\textsc{ChaosLS}(\chi)$ --- first improvement (Kent + Lorenz + Cauchy escape)}
 \label{alg:chaosls}
 \begin{algorithmic}[1]
-\State Initialize Lorenz attractor ($\sigma=10, \varrho=28, b=8/3, \Delta t = 0.01$, Heun 2-step, 500 burn-in steps) and logistic map $x_{k+1} = 4 x_k (1 - x_k)$
-\State Radius $r \gets 0.2$ ($r_{\min}=0.01, r_{\max}=0.5$); $\text{noImp} \gets 0$
-\For{$t = 1$ \textbf{to} $18n$ \textbf{while} $\neg\text{stopFlag}$}
-  \State Advance Lorenz 20 steps and logistic map to obtain index $i \in \{1,\dots,n\}$ and chaotic step $\delta_c \in [-1, 1]$
-  \State $v_{\text{old}} \gets \chi_i$; $\chi_i \gets \textsc{ReflectKey}(v_{\text{old}} + r \cdot \delta_c)$; evaluate $\chi$
-  \If{$f(\chi)$ improved}
-    \State $r \gets \max(r_{\min},\, 0.7\, r)$; $\text{noImp} \gets 0$
+\State Fold $\chi$ via Kent map ($a = 0.4$, $50$ burn-in steps) to seed Lorenz ($\sigma=10, \varrho=28, b=8/3, \Delta t = 0.01$, Heun 2-step, $500$ burn-in) and logistic map
+\State $\chi^* \gets \chi$; $\chi^{\text{cur}} \gets \chi$; $r \gets 0.45$ ($r_{\min}=0.05$); $\text{fails} \gets 0$; $M \gets 18n$
+\For{$t = 0$ \textbf{to} $M - 1$ \textbf{while} $\neg\text{stopFlag}$}
+  \State $p \gets t / M$; $\omega \gets 1 - p^2$; $r_{\max} \gets \max(r_{\min},\, \omega)$
+  \If{$\text{fails} > 4n$} \AlgComment{Sparse Cauchy escape ($\gamma_C = 0.15$)}
+    \State $\chi^{\text{cur}} \gets \chi^*$; perturb $\min(2, n)$ random keys with $\textsc{ReflectKey}(\chi^{\text{cur}}_q + \text{Cauchy}(0, 0.15))$; evaluate $\chi^{\text{cur}}$
+    \If{$f(\chi^{\text{cur}}) < f(\chi^*)$} $\chi^* \gets \chi^{\text{cur}}$ \EndIf
+    \State $\text{fails} \gets 0$; $r \gets 0.45$; \textbf{continue}
+  \EndIf
+  \State Advance Lorenz $20$ steps and guarded logistic map (Kent + $\varphi^{-1}$ near critical points) to get $i$ and $d = \operatorname{clamp}((X - \operatorname{sgn}(X) C_0)/12, -1, 1)$
+  \State $v_{\text{old}} \gets \chi^{\text{cur}}_i$; $\chi^{\text{cur}}_i \gets \textsc{ReflectKey}(v_{\text{old}} + r \cdot d + 0.25\,\omega\,(\chi^*_i - v_{\text{old}}))$; evaluate $\chi^{\text{cur}}$
+  \If{$f(\chi^{\text{cur}})$ improved over previous $\chi^{\text{cur}}$}
+    \If{$f(\chi^{\text{cur}}) < f(\chi^*)$} $\chi^* \gets \chi^{\text{cur}}$; $r \gets \max(r_{\min},\, 0.85\, r)$; $\text{fails} \gets 0$ \EndIf
   \Else
-    \State $\chi_i \gets v_{\text{old}}$; $\text{noImp} \gets \text{noImp} + 1$
-    \If{$\text{noImp} \ge n$} $r \gets \min(r_{\max},\, 1.5\, r)$; $\text{noImp} \gets 0$ \EndIf
+    \State Restore $\chi^{\text{cur}}_i, f(\chi^{\text{cur}}), \mathbf{f}(\chi^{\text{cur}})$; $\text{fails} \gets \text{fails} + 1$
+    \If{$\text{fails} \bmod n = 0$} $r \gets \min(r_{\max},\, 1.5\, r)$ \EndIf
   \EndIf
 \EndFor
-\State \Return $\chi$
+\State \Return $\chi^*$
 \end{algorithmic}
 \end{algorithm}
 
@@ -1379,7 +1385,7 @@ Table~\ref{tab:mh_params} lists the default offline parameters (\texttt{config/y
 Blending & inheritance probability $\rho$; random-key probability $\mu$ & $0.5$; $0.01$ \\
 RVND & neighborhoods; maximum explorations & Swap, Mirror, Farey, Chaos; $20$ \\
 Swap LS & sample size when $n(n-1)/2 > 20n$ & $20n$ pairs \\
-Chaos LS & moves; initial / min / max radius & $18n$; $0.2$ / $0.01$ / $0.5$ \\
+Chaos LS & moves; $r_0 / r_{\min} / r_{\max,0}$; $S_L$; $\alpha$; Cauchy ($\gamma_C$, trigger) & $18n$; $0.45 / 0.05 / 1.0$; $12.0$; $0.25$; $0.15, 4n$ \\
 Nelder-Mead & iterations without improvement; max evaluations & $n$; $n$ \\
 Elite Pool & clone tolerance; initial clone perturbation; niche count $K$ & $10^{-9}$; $20\%$ of keys; $5$ \\
 Multi-Obj. Nadir & penalty filter; smoothing weight; trigger threshold & $10^{12}$; $0.8 / 0.2$; $0.5\%$ \\
